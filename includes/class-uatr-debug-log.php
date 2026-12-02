@@ -311,8 +311,13 @@ class UATR_Debug_Log {
 		// Clear log.
 		if ( isset( $_POST['uatr_debug_clear'] ) ) {
 			check_admin_referer( 'uatr_debug_clear' );
-			$this->clear_log();
-			wp_safe_redirect( add_query_arg( array( 'cleared' => '1' ), menu_page_url( self::PAGE_SLUG, false ) ) );
+			$result = $this->clear_log();
+			wp_safe_redirect(
+				add_query_arg(
+					array( 'cleared' => $result ),
+					menu_page_url( self::PAGE_SLUG, false )
+				)
+			);
 			exit;
 		}
 
@@ -329,23 +334,31 @@ class UATR_Debug_Log {
 	 *
 	 * We truncate rather than unlink so WordPress keeps writing to the same
 	 * file descriptor without error (no need for PHP-FPM to re-open).
+	 *
+	 * @return string Status code consumed by handle_actions to pick the
+	 *                right admin notice: 'ok' | 'missing' | 'readonly' | 'error'.
 	 */
 	private function clear_log() {
 		$path = self::resolve_log_path();
+		if ( null === $path || ! file_exists( $path ) ) {
+			return 'missing';
+		}
 		// Direct filesystem ops on the ABSOLUTE WP_DEBUG_LOG path. WP_Filesystem
 		// is wrong here: we specifically want to truncate the file to zero bytes
 		// (not unlink it), preserving the open file descriptor WordPress and
 		// PHP-FPM may already hold — so WordPress keeps writing to the same FD
 		// without needing a restart. WP_Filesystem has no truncate primitive.
 		// phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_is_writable,WordPress.WP.AlternativeFunctions.file_system_operations_fopen,WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-		if ( null === $path || ! file_exists( $path ) || ! is_writable( $path ) ) {
-			return;
+		if ( ! is_writable( $path ) ) {
+			return 'readonly';
 		}
 		$fp = @fopen( $path, 'w' );
-		if ( $fp ) {
-			fclose( $fp );
+		if ( ! $fp ) {
+			return 'error';
 		}
+		fclose( $fp );
 		// phpcs:enable WordPress.WP.AlternativeFunctions.file_system_operations_is_writable,WordPress.WP.AlternativeFunctions.file_system_operations_fopen,WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		return 'ok';
 	}
 
 	/**
@@ -446,7 +459,7 @@ class UATR_Debug_Log {
 		$lines       = isset( $_GET['lines'] ) ? max( 50, min( self::MAX_TAIL_LINES, (int) $_GET['lines'] ) ) : self::DEFAULT_TAIL_LINES; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only display setting.
 		$sev_filter  = isset( $_GET['sev'] ) ? sanitize_key( wp_unslash( $_GET['sev'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 		$search      = isset( $_GET['q'] ) ? sanitize_text_field( wp_unslash( $_GET['q'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-		$cleared     = isset( $_GET['cleared'] ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$cleared     = isset( $_GET['cleared'] ) ? sanitize_key( wp_unslash( $_GET['cleared'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 
 		$entries = array();
 		if ( $state['exists'] && $state['readable'] ) {
@@ -482,9 +495,24 @@ class UATR_Debug_Log {
 				<?php esc_html_e( 'The last PHP errors, warnings, and notices from this site. Pair with the Activity Log to correlate code errors against user actions.', 'unstoppable-activity-tracker' ); ?>
 			</p>
 
-			<?php if ( $cleared ) : ?>
+			<?php if ( 'ok' === $cleared ) : ?>
 				<div class="notice notice-success is-dismissible">
 					<p><?php esc_html_e( 'Debug log cleared.', 'unstoppable-activity-tracker' ); ?></p>
+				</div>
+			<?php elseif ( 'readonly' === $cleared ) : ?>
+				<div class="notice notice-error is-dismissible">
+					<p>
+						<strong><?php esc_html_e( 'Could not clear the debug log.', 'unstoppable-activity-tracker' ); ?></strong>
+						<?php esc_html_e( "PHP doesn't have write permission to the log file on this server. You'll need to clear it via SFTP, or ask your host to make wp-content/debug.log writable by the web user.", 'unstoppable-activity-tracker' ); ?>
+					</p>
+				</div>
+			<?php elseif ( 'missing' === $cleared ) : ?>
+				<div class="notice notice-warning is-dismissible">
+					<p><?php esc_html_e( 'The debug log file does not exist, so there was nothing to clear.', 'unstoppable-activity-tracker' ); ?></p>
+				</div>
+			<?php elseif ( 'error' === $cleared ) : ?>
+				<div class="notice notice-error is-dismissible">
+					<p><?php esc_html_e( 'The debug log file could not be opened for truncation. Check the server error log for details.', 'unstoppable-activity-tracker' ); ?></p>
 				</div>
 			<?php endif; ?>
 
@@ -616,36 +644,38 @@ class UATR_Debug_Log {
 			$download_title = '';
 		}
 		?>
-		<form method="get" class="uatr-debug-toolbar">
-			<input type="hidden" name="page" value="<?php echo esc_attr( self::PAGE_SLUG ); ?>" />
-			<label>
-				<?php esc_html_e( 'Lines', 'unstoppable-activity-tracker' ); ?>
-				<input type="number" name="lines" value="<?php echo esc_attr( (string) $lines ); ?>" min="50" max="<?php echo esc_attr( (string) self::MAX_TAIL_LINES ); ?>" step="50" />
-			</label>
-			<label>
-				<?php esc_html_e( 'Severity', 'unstoppable-activity-tracker' ); ?>
-				<select name="sev">
-					<?php foreach ( $severities as $k => $v ) : ?>
-						<option value="<?php echo esc_attr( $k ); ?>" <?php selected( $sev_filter, $k ); ?>><?php echo esc_html( $v ); ?></option>
-					<?php endforeach; ?>
-				</select>
-			</label>
-			<label>
-				<?php esc_html_e( 'Search', 'unstoppable-activity-tracker' ); ?>
-				<input type="search" name="q" value="<?php echo esc_attr( $search ); ?>" placeholder="<?php esc_attr_e( 'substring match', 'unstoppable-activity-tracker' ); ?>" />
-			</label>
-			<button type="submit" class="button button-secondary"><?php esc_html_e( 'Apply', 'unstoppable-activity-tracker' ); ?></button>
-			<a class="button" href="<?php echo esc_url( menu_page_url( self::PAGE_SLUG, false ) ); ?>"><?php esc_html_e( 'Reset', 'unstoppable-activity-tracker' ); ?></a>
+		<div class="uatr-debug-toolbar">
+			<form method="get" class="uatr-debug-filters">
+				<input type="hidden" name="page" value="<?php echo esc_attr( self::PAGE_SLUG ); ?>" />
+				<label>
+					<?php esc_html_e( 'Lines', 'unstoppable-activity-tracker' ); ?>
+					<input type="number" name="lines" value="<?php echo esc_attr( (string) $lines ); ?>" min="50" max="<?php echo esc_attr( (string) self::MAX_TAIL_LINES ); ?>" step="50" />
+				</label>
+				<label>
+					<?php esc_html_e( 'Severity', 'unstoppable-activity-tracker' ); ?>
+					<select name="sev">
+						<?php foreach ( $severities as $k => $v ) : ?>
+							<option value="<?php echo esc_attr( $k ); ?>" <?php selected( $sev_filter, $k ); ?>><?php echo esc_html( $v ); ?></option>
+						<?php endforeach; ?>
+					</select>
+				</label>
+				<label>
+					<?php esc_html_e( 'Search', 'unstoppable-activity-tracker' ); ?>
+					<input type="search" name="q" value="<?php echo esc_attr( $search ); ?>" placeholder="<?php esc_attr_e( 'substring match', 'unstoppable-activity-tracker' ); ?>" />
+				</label>
+				<button type="submit" class="button button-secondary"><?php esc_html_e( 'Apply', 'unstoppable-activity-tracker' ); ?></button>
+				<a class="button" href="<?php echo esc_url( menu_page_url( self::PAGE_SLUG, false ) ); ?>"><?php esc_html_e( 'Reset', 'unstoppable-activity-tracker' ); ?></a>
+			</form>
 
-			<span class="uatr-debug-toolbar-right">
+			<div class="uatr-debug-toolbar-right">
 				<a class="button" href="<?php echo esc_url( $download_url ); ?>"<?php if ( '' !== $download_title ) : ?> title="<?php echo esc_attr( $download_title ); ?>"<?php endif; ?>><?php echo esc_html( $download_label ); ?></a>
-				<form method="post" class="uatr-debug-inline-form" onsubmit="return confirm('<?php echo esc_js( __( 'Clear the entire debug log? This cannot be undone.', 'unstoppable-activity-tracker' ) ); ?>');">
+				<form method="post" action="<?php echo esc_url( admin_url( 'admin.php?page=' . self::PAGE_SLUG ) ); ?>" class="uatr-debug-inline-form" onsubmit="return confirm('<?php echo esc_js( __( 'Clear the entire debug log? This cannot be undone.', 'unstoppable-activity-tracker' ) ); ?>');">
 					<?php wp_nonce_field( 'uatr_debug_clear' ); ?>
 					<input type="hidden" name="uatr_debug_clear" value="1" />
 					<button type="submit" class="button button-link-delete"><?php esc_html_e( 'Clear log', 'unstoppable-activity-tracker' ); ?></button>
 				</form>
-			</span>
-		</form>
+			</div>
+		</div>
 		<?php
 	}
 

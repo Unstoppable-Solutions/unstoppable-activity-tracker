@@ -291,7 +291,9 @@
 .uatr-debug-pill.uatr-pill-on  { background: #008a20; }
 .uatr-debug-pill.uatr-pill-off { background: #8c8f94; }
 
-/* Toolbar */
+/* Toolbar: outer container holds the GET filter form on the left and the
+   POST action form on the right. Siblings, NOT nested — nested <form>
+   tags are invalid HTML and the inner form gets ignored by browsers. */
 .uatr-debug-toolbar {
 	margin: 18px 0 10px;
 	padding: 12px 14px;
@@ -304,7 +306,15 @@
 	gap: 12px;
 }
 
-.uatr-debug-toolbar label {
+.uatr-debug-filters {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: end;
+	gap: 12px;
+	margin: 0;
+}
+
+.uatr-debug-filters label {
 	display: flex;
 	flex-direction: column;
 	gap: 4px;
@@ -313,11 +323,11 @@
 	color: #50575e;
 }
 
-.uatr-debug-toolbar input[type="number"] {
+.uatr-debug-filters input[type="number"] {
 	width: 90px;
 }
 
-.uatr-debug-toolbar input[type="search"] {
+.uatr-debug-filters input[type="search"] {
 	min-width: 220px;
 }
 
