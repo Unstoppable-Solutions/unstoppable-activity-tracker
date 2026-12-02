@@ -4,7 +4,7 @@ Donate link: https://unstoppablesolutions.app/donate
 Tags: activity log, audit log, security, monitoring, rest api
 Requires at least: 6.0
 Tested up to: 7.1
-Stable tag: 2.3.4
+Stable tag: 2.3.5
 Requires PHP: 7.4
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -107,7 +107,8 @@ Yes. Set the retention setting to 0.
 
 == Changelog ==
 
-= 2.3.4 =
+= 2.3.5 =
+* **Improved: Debug Log "enable it" help block.** When WP_DEBUG_LOG is off, the help page now (1) shows the exact wp-config.php path on your server, (2) shows a WRITABLE / READ-ONLY badge so you know whether PHP can write to it or you'll need SFTP, (3) has a "Copy" button on the snippet so the paste step is one click, and (4) includes a short "Why doesn't this plugin just enable it for me?" disclosure explaining the design choice. The snippet now wraps with BEGIN/END Unstoppable Activity Tracker comments so it's trivial to locate and remove later.
 * **Fixed: debug log download on very large logs.** Downloading a multi-hundred-MB debug log previously failed with HTTP 413 (Cloudflare, mod_security, and reverse proxies all cap response-body size). The download now streams at most the last 25 MB by default — the tail is what you want when triaging recent errors anyway, and anyone who needs the complete file can grab it via SFTP. The download button label now shows the actual bytes you will receive (e.g. "Download last 25 MB of 450 MB"), and the filename includes a `-tail-` marker so truncated downloads are obvious. Overridable per-site via the `uatr_debug_log_download_max_bytes` filter.
 * **Fixed: output buffering on download.** The download now drops every active PHP output buffer before streaming the file, preventing WordPress admin output buffers from silently accumulating the entire response in memory on large logs.
 
@@ -186,8 +187,8 @@ Yes. Set the retention setting to 0.
 
 == Upgrade Notice ==
 
-= 2.3.4 =
-Fixes HTTP 413 errors when downloading large debug logs. The download now caps at 25 MB by default and streams the tail of the file. No settings changes; safe drop-in upgrade.
+= 2.3.5 =
+Improves the Debug Log "enable it" help page (shows your wp-config.php path, writable status, and a copy-to-clipboard snippet) AND fixes HTTP 413 errors on large debug log downloads. No settings changes; safe drop-in upgrade.
 
 = 2.3.3 =
 Adds a Debug Log viewer — tails WordPress's PHP debug log in the admin with severity filtering, text search, download, and safe clear. Pair with the Activity Log to correlate code errors against user actions. No settings changes; all existing data preserved.

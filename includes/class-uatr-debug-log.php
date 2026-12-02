@@ -712,20 +712,133 @@ class UATR_Debug_Log {
 	}
 
 	/**
+	 * Resolve the wp-config.php path for the running WordPress install.
+	 *
+	 * WordPress looks for wp-config.php in two places on bootstrap:
+	 *   1. ABSPATH (the WP install directory) — the default, covers ~95% of sites
+	 *   2. the parent of ABSPATH — a common pattern that keeps wp-config.php one
+	 *      directory above the webroot for security
+	 * ABSPATH wins if both exist; we mirror that precedence here.
+	 *
+	 * @return array{path:?string, exists:bool, writable:bool} Resolved path info.
+	 */
+	public static function resolve_wp_config() {
+		$candidates = array(
+			rtrim( ABSPATH, '/\\' ) . '/wp-config.php',
+			dirname( rtrim( ABSPATH, '/\\' ) ) . '/wp-config.php',
+		);
+		foreach ( $candidates as $candidate ) {
+			if ( file_exists( $candidate ) ) {
+				return array(
+					'path'     => $candidate,
+					'exists'   => true,
+					// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable -- Informational is_writable() check to populate a status pill in the help block. No write is ever performed on this path by this plugin; this answers "will the user need SFTP to edit wp-config?" for the help UI. WP_Filesystem would require prompting for FS credentials on non-direct hosts just to render a page.
+					'writable' => is_writable( $candidate ),
+				);
+			}
+		}
+		return array(
+			'path'     => null,
+			'exists'   => false,
+			'writable' => false,
+		);
+	}
+
+	/**
 	 * Help block shown when WP_DEBUG_LOG is not enabled.
+	 *
+	 * Shows the resolved wp-config.php location, a copy-to-clipboard snippet,
+	 * a writable-status pill (informational only), and a brief explanation
+	 * of why this plugin never edits wp-config.php itself.
 	 */
 	private function render_enable_help() {
-		$snippet = "define( 'WP_DEBUG', true );\ndefine( 'WP_DEBUG_LOG', true );\ndefine( 'WP_DEBUG_DISPLAY', false );\n@ini_set( 'display_errors', 0 );";
+		$snippet   = "// BEGIN Unstoppable Activity Tracker — debug logging\ndefine( 'WP_DEBUG', true );\ndefine( 'WP_DEBUG_LOG', true );    // writes to wp-content/debug.log\ndefine( 'WP_DEBUG_DISPLAY', false ); // hide errors from site visitors\n@ini_set( 'display_errors', 0 );     // belt-and-suspenders for display_errors\n// END Unstoppable Activity Tracker — debug logging";
+		$wp_config = self::resolve_wp_config();
 		?>
 		<div class="uatr-debug-help">
 			<h2><?php esc_html_e( 'Debug logging is not enabled yet', 'unstoppable-activity-tracker' ); ?></h2>
-			<p>
-				<?php esc_html_e( "WordPress won't record PHP errors to a log file until you turn on WP_DEBUG_LOG. Edit your site's wp-config.php (just above the \"That's all, stop editing!\" line) and add:", 'unstoppable-activity-tracker' ); ?>
-			</p>
-			<pre class="uatr-debug-snippet"><?php echo esc_html( $snippet ); ?></pre>
-			<p class="description">
-				<?php esc_html_e( 'This plugin never edits wp-config.php for you — editing it incorrectly can take a site offline. Make the change yourself, test the site, then refresh this page.', 'unstoppable-activity-tracker' ); ?>
-			</p>
+
+			<?php if ( $wp_config['exists'] ) : ?>
+				<p>
+					<?php
+					printf(
+						/* translators: %s: absolute path to wp-config.php */
+						esc_html__( 'Edit %s on your server (just above the "That\'s all, stop editing!" line) and paste in the block below:', 'unstoppable-activity-tracker' ),
+						'<code class="uatr-debug-path">' . esc_html( $wp_config['path'] ) . '</code>'
+					);
+					?>
+				</p>
+				<p class="uatr-debug-writable-row">
+					<?php if ( $wp_config['writable'] ) : ?>
+						<span class="uatr-debug-pill uatr-pill-on"><?php esc_html_e( 'WRITABLE', 'unstoppable-activity-tracker' ); ?></span>
+						<span class="uatr-debug-writable-note">
+							<?php esc_html_e( 'PHP can write to this file, so you can use an in-browser file manager, WP-CLI, or any plugin you trust to insert the block. SFTP works too.', 'unstoppable-activity-tracker' ); ?>
+						</span>
+					<?php else : ?>
+						<span class="uatr-debug-pill uatr-pill-off"><?php esc_html_e( 'READ-ONLY', 'unstoppable-activity-tracker' ); ?></span>
+						<span class="uatr-debug-writable-note">
+							<?php esc_html_e( "PHP can't write to this file (typical on managed-WP hosts for security). You'll need SFTP, SSH, or your host's file manager to edit it.", 'unstoppable-activity-tracker' ); ?>
+						</span>
+					<?php endif; ?>
+				</p>
+			<?php else : ?>
+				<p>
+					<?php
+					printf(
+						/* translators: %s: the WordPress install path */
+						esc_html__( 'Edit your site\'s wp-config.php (just above the "That\'s all, stop editing!" line) and paste in the block below. We looked in %s and in its parent directory and couldn\'t locate the file — your host may keep it somewhere non-standard.', 'unstoppable-activity-tracker' ),
+						'<code>' . esc_html( ABSPATH ) . '</code>'
+					);
+					?>
+				</p>
+			<?php endif; ?>
+
+			<div class="uatr-debug-snippet-wrap">
+				<button type="button" class="button uatr-debug-copy-btn" data-copy-target="uatr-debug-snippet"><?php esc_html_e( 'Copy', 'unstoppable-activity-tracker' ); ?></button>
+				<pre id="uatr-debug-snippet" class="uatr-debug-snippet"><?php echo esc_html( $snippet ); ?></pre>
+			</div>
+
+			<details class="uatr-debug-why">
+				<summary><?php esc_html_e( 'Why doesn\'t this plugin just enable it for me?', 'unstoppable-activity-tracker' ); ?></summary>
+				<p>
+					<?php esc_html_e( 'wp-config.php is the one file where a single typo (a missing semicolon, a stray character) takes the whole site offline with a white screen. Many managed-WP hosts mark it read-only. Plugins that edit it have to carry safety machinery — backup, parse-check, rollback — and any one of those steps failing leaves the user staring at a broken site with no browser access to fix it.', 'unstoppable-activity-tracker' ); ?>
+				</p>
+				<p>
+					<?php esc_html_e( 'The honest tradeoff: a copy-paste step for you, zero risk of the plugin breaking the site. We may add an opt-in auto-enable in a future release once the safety design is proven. Until then, the snippet above and the path we found are enough that the manual step is quick.', 'unstoppable-activity-tracker' ); ?>
+				</p>
+			</details>
+
+			<script>
+			(function(){
+				var btn = document.currentScript.parentNode.querySelector('.uatr-debug-copy-btn');
+				if (!btn) return;
+				btn.addEventListener('click', function(){
+					var pre = document.getElementById(btn.getAttribute('data-copy-target'));
+					if (!pre) return;
+					var text = pre.innerText;
+					var done = function(ok){
+						var orig = btn.textContent;
+						btn.textContent = ok ? '<?php echo esc_js( __( 'Copied!', 'unstoppable-activity-tracker' ) ); ?>' : '<?php echo esc_js( __( 'Press Ctrl+C', 'unstoppable-activity-tracker' ) ); ?>';
+						btn.classList.add(ok ? 'uatr-copy-ok' : 'uatr-copy-fail');
+						setTimeout(function(){
+							btn.textContent = orig;
+							btn.classList.remove('uatr-copy-ok', 'uatr-copy-fail');
+						}, 1800);
+					};
+					if (navigator.clipboard && navigator.clipboard.writeText) {
+						navigator.clipboard.writeText(text).then(function(){ done(true); }, function(){ done(false); });
+					} else {
+						// Fallback: select the <pre> so the user can Ctrl+C.
+						var range = document.createRange();
+						range.selectNodeContents(pre);
+						var sel = window.getSelection();
+						sel.removeAllRanges();
+						sel.addRange(range);
+						done(false);
+					}
+				});
+			})();
+			</script>
 		</div>
 		<?php
 	}

@@ -411,3 +411,79 @@
 	font-size: 12px;
 	overflow-x: auto;
 }
+
+/* --- 2.3.5 Debug Log help-block UX improvements --- */
+
+.uatr-debug-writable-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin: 8px 0 14px;
+	flex-wrap: wrap;
+}
+
+.uatr-debug-writable-note {
+	color: #50575e;
+	font-size: 12px;
+}
+
+/* Snippet + copy button wrapper */
+.uatr-debug-snippet-wrap {
+	position: relative;
+	margin: 10px 0;
+}
+
+.uatr-debug-copy-btn {
+	position: absolute;
+	top: 8px;
+	right: 8px;
+	z-index: 1;
+	font-size: 11px !important;
+	min-height: 0 !important;
+	padding: 2px 10px !important;
+	line-height: 1.6 !important;
+}
+
+.uatr-debug-copy-btn.uatr-copy-ok {
+	background: #008a20 !important;
+	color: #fff !important;
+	border-color: #008a20 !important;
+}
+
+.uatr-debug-copy-btn.uatr-copy-fail {
+	background: #b32d2e !important;
+	color: #fff !important;
+	border-color: #b32d2e !important;
+}
+
+/* The snippet itself gets right-padding to avoid the button overlapping text */
+.uatr-debug-snippet-wrap .uatr-debug-snippet {
+	padding-right: 72px;
+	margin: 0;
+}
+
+/* Explainer disclosure */
+.uatr-debug-why {
+	margin-top: 16px;
+	padding: 10px 14px;
+	background: #f6f7f7;
+	border: 1px solid #dcdcde;
+	border-radius: 4px;
+	font-size: 12px;
+	color: #50575e;
+}
+
+.uatr-debug-why > summary {
+	cursor: pointer;
+	font-weight: 600;
+	color: #1d2327;
+	user-select: none;
+}
+
+.uatr-debug-why > summary:hover {
+	color: #2271b1;
+}
+
+.uatr-debug-why p {
+	margin: 10px 0 0;
+}
