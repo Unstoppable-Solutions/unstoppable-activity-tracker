@@ -42,6 +42,27 @@ class UATR_Debug_Log {
 	const TAIL_CHUNK_SIZE = 8192;
 
 	/**
+	 * Maximum bytes streamed in a single download. Debug logs on long-running
+	 * sites can reach hundreds of MB, and the response is usually rejected
+	 * upstream (Cloudflare caps response bodies around 100 MB on free/pro
+	 * plans, mod_security inspects the first ~512 KB, reverse proxies often
+	 * have their own caps). When the log is larger than this, we stream only
+	 * the tail — users downloading a debug log almost always want recent
+	 * errors, not full history, and anyone who needs the complete file can
+	 * grab it via SFTP.
+	 *
+	 * Overridable via the `uatr_debug_log_download_max_bytes` filter.
+	 */
+	const DOWNLOAD_MAX_BYTES = 26214400; // 25 MB.
+
+	/**
+	 * Chunk size for the download streaming loop. Larger than TAIL_CHUNK_SIZE
+	 * because the download walks forward through the file and we want to
+	 * minimise syscall / flush overhead, not seek precision.
+	 */
+	const DOWNLOAD_CHUNK_SIZE = 65536; // 64 KB.
+
+	/**
 	 * Severity map used when rendering parsed entries.
 	 *
 	 * @var array<string,string>
@@ -290,8 +311,13 @@ class UATR_Debug_Log {
 		// Clear log.
 		if ( isset( $_POST['uatr_debug_clear'] ) ) {
 			check_admin_referer( 'uatr_debug_clear' );
-			$this->clear_log();
-			wp_safe_redirect( add_query_arg( array( 'cleared' => '1' ), menu_page_url( self::PAGE_SLUG, false ) ) );
+			$result = $this->clear_log();
+			wp_safe_redirect(
+				add_query_arg(
+					array( 'cleared' => $result ),
+					menu_page_url( self::PAGE_SLUG, false )
+				)
+			);
 			exit;
 		}
 
@@ -308,49 +334,109 @@ class UATR_Debug_Log {
 	 *
 	 * We truncate rather than unlink so WordPress keeps writing to the same
 	 * file descriptor without error (no need for PHP-FPM to re-open).
+	 *
+	 * @return string Status code consumed by handle_actions to pick the
+	 *                right admin notice: 'ok' | 'missing' | 'readonly' | 'error'.
 	 */
 	private function clear_log() {
 		$path = self::resolve_log_path();
+		if ( null === $path || ! file_exists( $path ) ) {
+			return 'missing';
+		}
 		// Direct filesystem ops on the ABSOLUTE WP_DEBUG_LOG path. WP_Filesystem
 		// is wrong here: we specifically want to truncate the file to zero bytes
 		// (not unlink it), preserving the open file descriptor WordPress and
 		// PHP-FPM may already hold — so WordPress keeps writing to the same FD
 		// without needing a restart. WP_Filesystem has no truncate primitive.
 		// phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_is_writable,WordPress.WP.AlternativeFunctions.file_system_operations_fopen,WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-		if ( null === $path || ! file_exists( $path ) || ! is_writable( $path ) ) {
-			return;
+		if ( ! is_writable( $path ) ) {
+			return 'readonly';
 		}
 		$fp = @fopen( $path, 'w' );
-		if ( $fp ) {
-			fclose( $fp );
+		if ( ! $fp ) {
+			return 'error';
 		}
+		fclose( $fp );
 		// phpcs:enable WordPress.WP.AlternativeFunctions.file_system_operations_is_writable,WordPress.WP.AlternativeFunctions.file_system_operations_fopen,WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		return 'ok';
 	}
 
 	/**
 	 * Stream the debug log to the browser as a download.
+	 *
+	 * Caps the response at DOWNLOAD_MAX_BYTES (default 25 MB). Logs larger
+	 * than the cap stream only the TAIL — the last cap-bytes of the file.
+	 * The exported filename reflects which mode was used.
+	 *
+	 * Why the cap: a raw stream of a 500 MB debug.log through WordPress is
+	 * routinely rejected upstream with HTTP 413 (Cloudflare 100 MB response
+	 * cap on free/pro, mod_security SecResponseBodyLimit, reverse-proxy
+	 * limits) and would in any case take minutes to transfer. Users opening
+	 * a debug log want recent errors; anyone who needs the complete file
+	 * should grab it via SFTP.
+	 *
+	 * Buffer handling: WordPress admin requests often have one or more
+	 * output buffers active (for ob_gzhandler, admin notices, etc.). Without
+	 * flushing those, `echo` inside this loop accumulates the entire file
+	 * in PHP memory before the response leaves the server — a classic OOM
+	 * on big logs. We drop every active buffer before the first byte.
 	 */
 	private function download_log() {
 		$path = self::resolve_log_path();
 		if ( null === $path || ! file_exists( $path ) || ! is_readable( $path ) ) {
 			wp_die( esc_html__( 'Debug log is not readable.', 'unstoppable-activity-tracker' ) );
 		}
-		$filename = 'debug-' . gmdate( 'Y-m-d-His' ) . '.log';
+
+		$full_size  = (int) filesize( $path );
+
+		/**
+		 * Filter the per-download byte cap. Return 0 to stream the full file
+		 * regardless of size (not recommended behind Cloudflare or a WAF).
+		 *
+		 * @param int    $max_bytes Default DOWNLOAD_MAX_BYTES.
+		 * @param int    $full_size Actual size of the debug log file in bytes.
+		 * @param string $path      Absolute path of the debug log.
+		 */
+		$max_bytes  = (int) apply_filters( 'uatr_debug_log_download_max_bytes', self::DOWNLOAD_MAX_BYTES, $full_size, $path );
+		$tail_only  = $max_bytes > 0 && $full_size > $max_bytes;
+		$send_bytes = $tail_only ? $max_bytes : $full_size;
+		$filename   = $tail_only
+			? 'debug-tail-' . size_format( $max_bytes, 0 ) . '-' . gmdate( 'Y-m-d-His' ) . '.log'
+			: 'debug-' . gmdate( 'Y-m-d-His' ) . '.log';
+		$filename   = str_replace( ' ', '', $filename );
+
+		// Drop every active output buffer so we stream directly to the socket.
+		// Must happen BEFORE any header() call or echo.
+		while ( ob_get_level() > 0 ) {
+			ob_end_clean();
+		}
 
 		nocache_headers();
 		header( 'Content-Type: text/plain; charset=utf-8' );
 		header( 'Content-Disposition: attachment; filename="' . $filename . '"' );
-		header( 'Content-Length: ' . (string) filesize( $path ) );
+		header( 'Content-Length: ' . (string) $send_bytes );
+		if ( $tail_only ) {
+			// Hint to the client that this is a partial representation of the
+			// resource. Not required (we set Content-Length to the clip size),
+			// but helpful for anyone inspecting headers.
+			header( 'X-UATR-Debug-Log-Truncated: tail; original-bytes=' . (string) $full_size );
+		}
 
 		// Streaming the log file to the browser as an attachment download.
 		// WP_Filesystem has no streaming API (get_contents() would load the
-		// entire multi-hundred-MB file into memory and often OOM) — direct
-		// fopen+fread lets us chunk-stream and keep memory flat.
+		// entire file into memory and OOM on large logs) — direct fopen+fread
+		// lets us chunk-stream and keep memory flat.
 		// phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen,WordPress.WP.AlternativeFunctions.file_system_operations_fread,WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 		$fp = @fopen( $path, 'rb' );
 		if ( $fp ) {
+			if ( $tail_only ) {
+				// Seek to (filesize - max_bytes); subsequent reads stream the
+				// last max_bytes bytes of the file.
+				fseek( $fp, $full_size - $max_bytes, SEEK_SET );
+			}
 			while ( ! feof( $fp ) ) {
-				echo fread( $fp, 8192 ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Raw file stream for download.
+				echo fread( $fp, self::DOWNLOAD_CHUNK_SIZE ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Raw file stream for download.
+				@flush(); // Push each chunk out immediately; keeps memory flat and lets the client see progress.
 			}
 			fclose( $fp );
 		}
@@ -373,7 +459,7 @@ class UATR_Debug_Log {
 		$lines       = isset( $_GET['lines'] ) ? max( 50, min( self::MAX_TAIL_LINES, (int) $_GET['lines'] ) ) : self::DEFAULT_TAIL_LINES; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only display setting.
 		$sev_filter  = isset( $_GET['sev'] ) ? sanitize_key( wp_unslash( $_GET['sev'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 		$search      = isset( $_GET['q'] ) ? sanitize_text_field( wp_unslash( $_GET['q'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-		$cleared     = isset( $_GET['cleared'] ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$cleared     = isset( $_GET['cleared'] ) ? sanitize_key( wp_unslash( $_GET['cleared'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 
 		$entries = array();
 		if ( $state['exists'] && $state['readable'] ) {
@@ -409,16 +495,31 @@ class UATR_Debug_Log {
 				<?php esc_html_e( 'The last PHP errors, warnings, and notices from this site. Pair with the Activity Log to correlate code errors against user actions.', 'unstoppable-activity-tracker' ); ?>
 			</p>
 
-			<?php if ( $cleared ) : ?>
+			<?php if ( 'ok' === $cleared ) : ?>
 				<div class="notice notice-success is-dismissible">
 					<p><?php esc_html_e( 'Debug log cleared.', 'unstoppable-activity-tracker' ); ?></p>
+				</div>
+			<?php elseif ( 'readonly' === $cleared ) : ?>
+				<div class="notice notice-error is-dismissible">
+					<p>
+						<strong><?php esc_html_e( 'Could not clear the debug log.', 'unstoppable-activity-tracker' ); ?></strong>
+						<?php esc_html_e( "PHP doesn't have write permission to the log file on this server. You'll need to clear it via SFTP, or ask your host to make wp-content/debug.log writable by the web user.", 'unstoppable-activity-tracker' ); ?>
+					</p>
+				</div>
+			<?php elseif ( 'missing' === $cleared ) : ?>
+				<div class="notice notice-warning is-dismissible">
+					<p><?php esc_html_e( 'The debug log file does not exist, so there was nothing to clear.', 'unstoppable-activity-tracker' ); ?></p>
+				</div>
+			<?php elseif ( 'error' === $cleared ) : ?>
+				<div class="notice notice-error is-dismissible">
+					<p><?php esc_html_e( 'The debug log file could not be opened for truncation. Check the server error log for details.', 'unstoppable-activity-tracker' ); ?></p>
 				</div>
 			<?php endif; ?>
 
 			<?php $this->render_status_card( $state ); ?>
 
 			<?php if ( $state['exists'] && $state['readable'] ) : ?>
-				<?php $this->render_toolbar( $lines, $sev_filter, $search ); ?>
+				<?php $this->render_toolbar( $lines, $sev_filter, $search, $state ); ?>
 				<?php $this->render_entries( $entries, $lines ); ?>
 			<?php elseif ( ! $state['wp_debug_log'] ) : ?>
 				<?php $this->render_enable_help(); ?>
@@ -502,7 +603,7 @@ class UATR_Debug_Log {
 	 * @param string $sev_filter Current severity filter.
 	 * @param string $search     Current search string.
 	 */
-	private function render_toolbar( $lines, $sev_filter, $search ) {
+	private function render_toolbar( $lines, $sev_filter, $search, $state = array() ) {
 		$severities = array(
 			''           => __( 'All severities', 'unstoppable-activity-tracker' ),
 			'fatal'      => __( 'Fatal / Uncaught', 'unstoppable-activity-tracker' ),
@@ -523,37 +624,58 @@ class UATR_Debug_Log {
 			),
 			'uatr_debug_download'
 		);
-		?>
-		<form method="get" class="uatr-debug-toolbar">
-			<input type="hidden" name="page" value="<?php echo esc_attr( self::PAGE_SLUG ); ?>" />
-			<label>
-				<?php esc_html_e( 'Lines', 'unstoppable-activity-tracker' ); ?>
-				<input type="number" name="lines" value="<?php echo esc_attr( (string) $lines ); ?>" min="50" max="<?php echo esc_attr( (string) self::MAX_TAIL_LINES ); ?>" step="50" />
-			</label>
-			<label>
-				<?php esc_html_e( 'Severity', 'unstoppable-activity-tracker' ); ?>
-				<select name="sev">
-					<?php foreach ( $severities as $k => $v ) : ?>
-						<option value="<?php echo esc_attr( $k ); ?>" <?php selected( $sev_filter, $k ); ?>><?php echo esc_html( $v ); ?></option>
-					<?php endforeach; ?>
-				</select>
-			</label>
-			<label>
-				<?php esc_html_e( 'Search', 'unstoppable-activity-tracker' ); ?>
-				<input type="search" name="q" value="<?php echo esc_attr( $search ); ?>" placeholder="<?php esc_attr_e( 'substring match', 'unstoppable-activity-tracker' ); ?>" />
-			</label>
-			<button type="submit" class="button button-secondary"><?php esc_html_e( 'Apply', 'unstoppable-activity-tracker' ); ?></button>
-			<a class="button" href="<?php echo esc_url( menu_page_url( self::PAGE_SLUG, false ) ); ?>"><?php esc_html_e( 'Reset', 'unstoppable-activity-tracker' ); ?></a>
 
-			<span class="uatr-debug-toolbar-right">
-				<a class="button" href="<?php echo esc_url( $download_url ); ?>"><?php esc_html_e( 'Download full log', 'unstoppable-activity-tracker' ); ?></a>
-				<form method="post" class="uatr-debug-inline-form" onsubmit="return confirm('<?php echo esc_js( __( 'Clear the entire debug log? This cannot be undone.', 'unstoppable-activity-tracker' ) ); ?>');">
+		// Decide the download button's label based on whether the log exceeds
+		// the per-download cap. Mirrors the logic in download_log() so the
+		// button tells the truth about what the user will receive.
+		$file_size   = isset( $state['size'] ) ? (int) $state['size'] : 0;
+		$max_bytes   = (int) apply_filters( 'uatr_debug_log_download_max_bytes', self::DOWNLOAD_MAX_BYTES, $file_size, isset( $state['path'] ) ? $state['path'] : '' );
+		$will_tail   = $max_bytes > 0 && $file_size > $max_bytes;
+		if ( $will_tail ) {
+			$download_label = sprintf(
+				/* translators: 1: tail size (e.g. "25 MB"), 2: full file size (e.g. "450 MB") */
+				__( 'Download last %1$s of %2$s', 'unstoppable-activity-tracker' ),
+				size_format( $max_bytes, 0 ),
+				size_format( $file_size, 1 )
+			);
+			$download_title = __( 'The log is larger than this plugin will stream in one request (hosts and CDNs reject very large responses with HTTP 413). Download the tail here, or grab the complete file via SFTP.', 'unstoppable-activity-tracker' );
+		} else {
+			$download_label = __( 'Download full log', 'unstoppable-activity-tracker' );
+			$download_title = '';
+		}
+		?>
+		<div class="uatr-debug-toolbar">
+			<form method="get" class="uatr-debug-filters">
+				<input type="hidden" name="page" value="<?php echo esc_attr( self::PAGE_SLUG ); ?>" />
+				<label>
+					<?php esc_html_e( 'Lines', 'unstoppable-activity-tracker' ); ?>
+					<input type="number" name="lines" value="<?php echo esc_attr( (string) $lines ); ?>" min="50" max="<?php echo esc_attr( (string) self::MAX_TAIL_LINES ); ?>" step="50" />
+				</label>
+				<label>
+					<?php esc_html_e( 'Severity', 'unstoppable-activity-tracker' ); ?>
+					<select name="sev">
+						<?php foreach ( $severities as $k => $v ) : ?>
+							<option value="<?php echo esc_attr( $k ); ?>" <?php selected( $sev_filter, $k ); ?>><?php echo esc_html( $v ); ?></option>
+						<?php endforeach; ?>
+					</select>
+				</label>
+				<label>
+					<?php esc_html_e( 'Search', 'unstoppable-activity-tracker' ); ?>
+					<input type="search" name="q" value="<?php echo esc_attr( $search ); ?>" placeholder="<?php esc_attr_e( 'substring match', 'unstoppable-activity-tracker' ); ?>" />
+				</label>
+				<button type="submit" class="button button-secondary"><?php esc_html_e( 'Apply', 'unstoppable-activity-tracker' ); ?></button>
+				<a class="button" href="<?php echo esc_url( menu_page_url( self::PAGE_SLUG, false ) ); ?>"><?php esc_html_e( 'Reset', 'unstoppable-activity-tracker' ); ?></a>
+			</form>
+
+			<div class="uatr-debug-toolbar-right">
+				<a class="button" href="<?php echo esc_url( $download_url ); ?>"<?php if ( '' !== $download_title ) : ?> title="<?php echo esc_attr( $download_title ); ?>"<?php endif; ?>><?php echo esc_html( $download_label ); ?></a>
+				<form method="post" action="<?php echo esc_url( admin_url( 'admin.php?page=' . self::PAGE_SLUG ) ); ?>" class="uatr-debug-inline-form" onsubmit="return confirm('<?php echo esc_js( __( 'Clear the entire debug log? This cannot be undone.', 'unstoppable-activity-tracker' ) ); ?>');">
 					<?php wp_nonce_field( 'uatr_debug_clear' ); ?>
 					<input type="hidden" name="uatr_debug_clear" value="1" />
 					<button type="submit" class="button button-link-delete"><?php esc_html_e( 'Clear log', 'unstoppable-activity-tracker' ); ?></button>
 				</form>
-			</span>
-		</form>
+			</div>
+		</div>
 		<?php
 	}
 
@@ -620,20 +742,133 @@ class UATR_Debug_Log {
 	}
 
 	/**
+	 * Resolve the wp-config.php path for the running WordPress install.
+	 *
+	 * WordPress looks for wp-config.php in two places on bootstrap:
+	 *   1. ABSPATH (the WP install directory) — the default, covers ~95% of sites
+	 *   2. the parent of ABSPATH — a common pattern that keeps wp-config.php one
+	 *      directory above the webroot for security
+	 * ABSPATH wins if both exist; we mirror that precedence here.
+	 *
+	 * @return array{path:?string, exists:bool, writable:bool} Resolved path info.
+	 */
+	public static function resolve_wp_config() {
+		$candidates = array(
+			rtrim( ABSPATH, '/\\' ) . '/wp-config.php',
+			dirname( rtrim( ABSPATH, '/\\' ) ) . '/wp-config.php',
+		);
+		foreach ( $candidates as $candidate ) {
+			if ( file_exists( $candidate ) ) {
+				return array(
+					'path'     => $candidate,
+					'exists'   => true,
+					// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable -- Informational is_writable() check to populate a status pill in the help block. No write is ever performed on this path by this plugin; this answers "will the user need SFTP to edit wp-config?" for the help UI. WP_Filesystem would require prompting for FS credentials on non-direct hosts just to render a page.
+					'writable' => is_writable( $candidate ),
+				);
+			}
+		}
+		return array(
+			'path'     => null,
+			'exists'   => false,
+			'writable' => false,
+		);
+	}
+
+	/**
 	 * Help block shown when WP_DEBUG_LOG is not enabled.
+	 *
+	 * Shows the resolved wp-config.php location, a copy-to-clipboard snippet,
+	 * a writable-status pill (informational only), and a brief explanation
+	 * of why this plugin never edits wp-config.php itself.
 	 */
 	private function render_enable_help() {
-		$snippet = "define( 'WP_DEBUG', true );\ndefine( 'WP_DEBUG_LOG', true );\ndefine( 'WP_DEBUG_DISPLAY', false );\n@ini_set( 'display_errors', 0 );";
+		$snippet   = "// BEGIN Unstoppable Activity Tracker — debug logging\ndefine( 'WP_DEBUG', true );\ndefine( 'WP_DEBUG_LOG', true );    // writes to wp-content/debug.log\ndefine( 'WP_DEBUG_DISPLAY', false ); // hide errors from site visitors\n@ini_set( 'display_errors', 0 );     // belt-and-suspenders for display_errors\n// END Unstoppable Activity Tracker — debug logging";
+		$wp_config = self::resolve_wp_config();
 		?>
 		<div class="uatr-debug-help">
 			<h2><?php esc_html_e( 'Debug logging is not enabled yet', 'unstoppable-activity-tracker' ); ?></h2>
-			<p>
-				<?php esc_html_e( "WordPress won't record PHP errors to a log file until you turn on WP_DEBUG_LOG. Edit your site's wp-config.php (just above the \"That's all, stop editing!\" line) and add:", 'unstoppable-activity-tracker' ); ?>
-			</p>
-			<pre class="uatr-debug-snippet"><?php echo esc_html( $snippet ); ?></pre>
-			<p class="description">
-				<?php esc_html_e( 'This plugin never edits wp-config.php for you — editing it incorrectly can take a site offline. Make the change yourself, test the site, then refresh this page.', 'unstoppable-activity-tracker' ); ?>
-			</p>
+
+			<?php if ( $wp_config['exists'] ) : ?>
+				<p>
+					<?php
+					printf(
+						/* translators: %s: absolute path to wp-config.php */
+						esc_html__( 'Edit %s on your server (just above the "That\'s all, stop editing!" line) and paste in the block below:', 'unstoppable-activity-tracker' ),
+						'<code class="uatr-debug-path">' . esc_html( $wp_config['path'] ) . '</code>'
+					);
+					?>
+				</p>
+				<p class="uatr-debug-writable-row">
+					<?php if ( $wp_config['writable'] ) : ?>
+						<span class="uatr-debug-pill uatr-pill-on"><?php esc_html_e( 'WRITABLE', 'unstoppable-activity-tracker' ); ?></span>
+						<span class="uatr-debug-writable-note">
+							<?php esc_html_e( 'PHP can write to this file, so you can use an in-browser file manager, WP-CLI, or any plugin you trust to insert the block. SFTP works too.', 'unstoppable-activity-tracker' ); ?>
+						</span>
+					<?php else : ?>
+						<span class="uatr-debug-pill uatr-pill-off"><?php esc_html_e( 'READ-ONLY', 'unstoppable-activity-tracker' ); ?></span>
+						<span class="uatr-debug-writable-note">
+							<?php esc_html_e( "PHP can't write to this file (typical on managed-WP hosts for security). You'll need SFTP, SSH, or your host's file manager to edit it.", 'unstoppable-activity-tracker' ); ?>
+						</span>
+					<?php endif; ?>
+				</p>
+			<?php else : ?>
+				<p>
+					<?php
+					printf(
+						/* translators: %s: the WordPress install path */
+						esc_html__( 'Edit your site\'s wp-config.php (just above the "That\'s all, stop editing!" line) and paste in the block below. We looked in %s and in its parent directory and couldn\'t locate the file — your host may keep it somewhere non-standard.', 'unstoppable-activity-tracker' ),
+						'<code>' . esc_html( ABSPATH ) . '</code>'
+					);
+					?>
+				</p>
+			<?php endif; ?>
+
+			<div class="uatr-debug-snippet-wrap">
+				<button type="button" class="button uatr-debug-copy-btn" data-copy-target="uatr-debug-snippet"><?php esc_html_e( 'Copy', 'unstoppable-activity-tracker' ); ?></button>
+				<pre id="uatr-debug-snippet" class="uatr-debug-snippet"><?php echo esc_html( $snippet ); ?></pre>
+			</div>
+
+			<details class="uatr-debug-why">
+				<summary><?php esc_html_e( 'Why doesn\'t this plugin just enable it for me?', 'unstoppable-activity-tracker' ); ?></summary>
+				<p>
+					<?php esc_html_e( 'wp-config.php is the one file where a single typo (a missing semicolon, a stray character) takes the whole site offline with a white screen. Many managed-WP hosts mark it read-only. Plugins that edit it have to carry safety machinery — backup, parse-check, rollback — and any one of those steps failing leaves the user staring at a broken site with no browser access to fix it.', 'unstoppable-activity-tracker' ); ?>
+				</p>
+				<p>
+					<?php esc_html_e( 'The honest tradeoff: a copy-paste step for you, zero risk of the plugin breaking the site. We may add an opt-in auto-enable in a future release once the safety design is proven. Until then, the snippet above and the path we found are enough that the manual step is quick.', 'unstoppable-activity-tracker' ); ?>
+				</p>
+			</details>
+
+			<script>
+			(function(){
+				var btn = document.currentScript.parentNode.querySelector('.uatr-debug-copy-btn');
+				if (!btn) return;
+				btn.addEventListener('click', function(){
+					var pre = document.getElementById(btn.getAttribute('data-copy-target'));
+					if (!pre) return;
+					var text = pre.innerText;
+					var done = function(ok){
+						var orig = btn.textContent;
+						btn.textContent = ok ? '<?php echo esc_js( __( 'Copied!', 'unstoppable-activity-tracker' ) ); ?>' : '<?php echo esc_js( __( 'Press Ctrl+C', 'unstoppable-activity-tracker' ) ); ?>';
+						btn.classList.add(ok ? 'uatr-copy-ok' : 'uatr-copy-fail');
+						setTimeout(function(){
+							btn.textContent = orig;
+							btn.classList.remove('uatr-copy-ok', 'uatr-copy-fail');
+						}, 1800);
+					};
+					if (navigator.clipboard && navigator.clipboard.writeText) {
+						navigator.clipboard.writeText(text).then(function(){ done(true); }, function(){ done(false); });
+					} else {
+						// Fallback: select the <pre> so the user can Ctrl+C.
+						var range = document.createRange();
+						range.selectNodeContents(pre);
+						var sel = window.getSelection();
+						sel.removeAllRanges();
+						sel.addRange(range);
+						done(false);
+					}
+				});
+			})();
+			</script>
 		</div>
 		<?php
 	}
