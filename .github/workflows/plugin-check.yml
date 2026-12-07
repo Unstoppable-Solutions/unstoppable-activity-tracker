@@ -34,9 +34,12 @@ jobs:
             .gitignore
             .distignore
             .github
+            .wordpress-org
             README.md
             SECURITY.md
             CONTRIBUTING.md
             CHANGELOG.md
+            CLAUDE.md
+            tests
           include-experimental: true
 

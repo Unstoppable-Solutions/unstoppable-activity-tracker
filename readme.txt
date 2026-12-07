@@ -195,7 +195,7 @@ Yes. Set the retention setting to 0.
 == Upgrade Notice ==
 
 = 2.3.6 =
-Performance hardening for busy / shared-hosting sites. Caches aggregate read paths to cut repeat query load on the events table, with cache busted on every event so dashboards stay fresh. New optional row-count cap for runaway-growth protection. Filterable post-type ignore list for LMS sites. No settings changes required; no destructive behaviour; safe drop-in upgrade.
+Performance hardening for busy / shared-hosting sites. Caches aggregate read paths to cut repeat COUNT(*) load on the events table, with cache busted on every event so dashboards stay fresh. New optional row-count cap. Filterable post-type ignore list. Safe drop-in upgrade; no settings changes.
 
 = 2.3.5 =
 Improves the Debug Log "enable it" help page (shows your wp-config.php path, writable status, and a copy-to-clipboard snippet) AND fixes HTTP 413 errors on large debug log downloads. No settings changes; safe drop-in upgrade.
