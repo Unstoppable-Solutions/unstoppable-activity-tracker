@@ -163,6 +163,11 @@ class UATR_Logger {
 			return false;
 		}
 
+		// Invalidate aggregate caches so dashboards reflect the new event
+		// immediately instead of waiting out the TTL. Must happen only on
+		// successful INSERT — a failed write shouldn't bust caches.
+		UATR_Cache::bust();
+
 		return (int) $wpdb->insert_id;
 	}
 

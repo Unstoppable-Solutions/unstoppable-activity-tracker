@@ -203,6 +203,12 @@ class UATR_Plugin {
 		if ( false === get_option( UATR_OPTION_PREFIX . '_retention_days' ) ) {
 			update_option( UATR_OPTION_PREFIX . '_retention_days', 90 );
 		}
+		// Row-cap cleanup is OPT-IN — 0 means disabled. Seeded so the
+		// setting appears in the UI and get_option() returns a stable type
+		// instead of boolean false on first read.
+		if ( false === get_option( UATR_OPTION_PREFIX . '_max_rows' ) ) {
+			update_option( UATR_OPTION_PREFIX . '_max_rows', 0 );
+		}
 		if ( ! get_option( UATR_OPTION_PREFIX . '_install_date' ) ) {
 			update_option( UATR_OPTION_PREFIX . '_install_date', time() );
 		}
@@ -268,8 +274,12 @@ class UATR_Plugin {
 		}
 
 		$retention_days = (int) get_option( UATR_OPTION_PREFIX . '_retention_days', 90 );
-		if ( $retention_days <= 0 ) {
-			// 0 or negative = keep forever.
+		$max_rows       = (int) get_option( UATR_OPTION_PREFIX . '_max_rows', 0 );
+
+		// Nothing to do if retention is "forever" AND no max-rows cap is set.
+		// Both have to be inactive for cleanup to skip — otherwise one or the
+		// other path still has work to consider.
+		if ( $retention_days <= 0 && $max_rows <= 0 ) {
 			return 0;
 		}
 
@@ -282,37 +292,90 @@ class UATR_Plugin {
 
 		$total_deleted = 0;
 		$batches_run   = 0;
+		$hit_cap       = false;
+		$table         = UATR_Installer::get_table_name();
 
 		try {
-			$cutoff = microtime( true ) - ( (float) $retention_days * (float) DAY_IN_SECONDS );
-			$table  = UATR_Installer::get_table_name();
+			// Phase 1: time-based cleanup (if retention_days > 0).
+			if ( $retention_days > 0 ) {
+				$cutoff = microtime( true ) - ( (float) $retention_days * (float) DAY_IN_SECONDS );
 
-			for ( $i = 0; $i < self::CLEANUP_MAX_BATCHES; $i++ ) {
-				// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Bounded retention cleanup on custom table; $table safe (WP prefix + hardcoded), $cutoff and batch size bound via prepare().
-				$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE created_on < %f LIMIT %d", $cutoff, self::CLEANUP_BATCH_SIZE ) );
-				++$batches_run;
+				for ( $i = 0; $i < self::CLEANUP_MAX_BATCHES; $i++ ) {
+					// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Bounded retention cleanup on custom table; $table safe (WP prefix + hardcoded), $cutoff and batch size bound via prepare().
+					$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE created_on < %f LIMIT %d", $cutoff, self::CLEANUP_BATCH_SIZE ) );
+					++$batches_run;
 
-				if ( ! is_numeric( $deleted ) || (int) $deleted <= 0 ) {
-					// Nothing left to delete — backlog is drained.
-					break;
+					if ( ! is_numeric( $deleted ) || (int) $deleted <= 0 ) {
+						break;
+					}
+					$total_deleted += (int) $deleted;
+					if ( (int) $deleted < self::CLEANUP_BATCH_SIZE ) {
+						break;
+					}
 				}
+				if ( $batches_run >= self::CLEANUP_MAX_BATCHES ) {
+					$hit_cap = true;
+				}
+			}
 
-				$total_deleted += (int) $deleted;
+			// Phase 2: row-count cap enforcement (if max_rows > 0 AND we
+			// still have budget in this run).
+			//
+			// Added in 2.3.6 for sites running retention=0 ("keep forever")
+			// on write-heavy workloads where the table would otherwise grow
+			// unbounded. Trims the OLDEST rows until the table is at or below
+			// the configured cap. OPT-IN: unused until the user sets a value.
+			if ( $max_rows > 0 && $batches_run < self::CLEANUP_MAX_BATCHES ) {
+				$remaining_budget = self::CLEANUP_MAX_BATCHES - $batches_run;
 
-				if ( (int) $deleted < self::CLEANUP_BATCH_SIZE ) {
-					// Partial batch — no more matching rows after this one.
-					break;
+				// Figure out how many rows to shed. Use the cached count if
+				// warm (free) and fall back to a direct COUNT if cold — we
+				// need an authoritative number here, not a stale one.
+				// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Count on custom table; identifier safe.
+				$current_rows = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table}" );
+				$excess       = $current_rows - $max_rows;
+
+				if ( $excess > 0 ) {
+					for ( $i = 0; $i < $remaining_budget; $i++ ) {
+						$batch = (int) min( self::CLEANUP_BATCH_SIZE, $excess );
+						if ( $batch <= 0 ) {
+							break;
+						}
+						// Delete oldest rows by created_on. Index-friendly.
+						// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Row-cap cleanup; identifier safe, batch size bound via prepare().
+						$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM {$table} ORDER BY created_on ASC LIMIT %d", $batch ) );
+						++$batches_run;
+
+						if ( ! is_numeric( $deleted ) || (int) $deleted <= 0 ) {
+							break;
+						}
+						$total_deleted += (int) $deleted;
+						$excess        -= (int) $deleted;
+
+						if ( $excess <= 0 ) {
+							break;
+						}
+					}
+					if ( $excess > 0 && $batches_run >= self::CLEANUP_MAX_BATCHES ) {
+						$hit_cap = true;
+					}
 				}
 			}
 		} finally {
 			$this->release_cleanup_lock( $owner );
 		}
 
+		// Any rows deleted invalidates the aggregate caches so dashboards
+		// reflect the new totals immediately.
+		if ( $total_deleted > 0 && class_exists( 'UATR_Cache' ) ) {
+			UATR_Cache::bust();
+		}
+
 		// If we hit the per-run cap on full batches, more rows may still
-		// match the cutoff. Schedule a follow-up run to continue. WordPress
+		// need cleaning. Schedule a follow-up run to continue. WordPress
 		// dedupes identical cron events within a 10-minute window, so this
 		// is safe to call unconditionally.
-		if ( $batches_run >= self::CLEANUP_MAX_BATCHES ) {
+		if ( $hit_cap ) {
 			wp_schedule_single_event( time() + self::CLEANUP_RESUME_DELAY, UATR_CRON_HOOK );
 		}
 

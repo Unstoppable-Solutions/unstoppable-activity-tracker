@@ -39,6 +39,8 @@ $uatr_options = array(
 	'uatr_digest_threshold',
 	'uatr_digest_last_sent',
 	'uatr_cleanup_lock',
+	'uatr_max_rows',
+	'uatr_cache_last_bust',
 );
 foreach ( $uatr_options as $uatr_opt ) {
 	delete_option( $uatr_opt );
@@ -46,6 +48,21 @@ foreach ( $uatr_options as $uatr_opt ) {
 
 // Clear transients.
 delete_transient( 'uatr_flash_notices' );
+$uatr_cache_keys = array(
+	'uatr_c_stats_total',
+	'uatr_c_stats_last_24h',
+	'uatr_c_stats_last_7d',
+	'uatr_c_stats_by_object',
+	'uatr_c_event_count',
+	'uatr_c_admin_log_count_total',
+	'uatr_c_insights_24h',
+	'uatr_c_insights_7d',
+	'uatr_c_insights_30d',
+	'uatr_c_insights_90d',
+);
+foreach ( $uatr_cache_keys as $uatr_cache_key ) {
+	delete_transient( $uatr_cache_key );
+}
 
 // Unschedule crons.
 wp_clear_scheduled_hook( 'uatr_daily_cleanup' );

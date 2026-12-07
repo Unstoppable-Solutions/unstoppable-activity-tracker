@@ -208,6 +208,19 @@ class UATR_REST_API {
 	 * @return WP_REST_Response
 	 */
 	public function handle_ping() {
+		$table_exists = UATR_Installer::table_exists();
+		// Cache the full-table COUNT so repeated health-check polls don't scan
+		// the whole events table. Invalidated by UATR_Logger::log() on INSERT.
+		$event_count = $table_exists
+			? UATR_Cache::get_or_compute(
+				'event_count',
+				UATR_Cache::TTL_EVENT_COUNT,
+				static function () {
+					return UATR_Installer::count_events();
+				}
+			)
+			: 0;
+
 		return rest_ensure_response(
 			array(
 				'status'        => 'ok',
@@ -217,8 +230,8 @@ class UATR_REST_API {
 				'url'           => home_url(),
 				'wp_version'    => get_bloginfo( 'version' ),
 				'php_version'   => PHP_VERSION,
-				'table_exists'  => UATR_Installer::table_exists(),
-				'event_count'   => UATR_Installer::table_exists() ? UATR_Installer::count_events() : 0,
+				'table_exists'  => $table_exists,
+				'event_count'   => (int) $event_count,
 				'time'          => current_time( 'mysql' ),
 			)
 		);
@@ -370,24 +383,54 @@ class UATR_REST_API {
 		}
 
 		$table = UATR_Installer::get_table_name();
-		$now   = microtime( true );
 
-		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Aggregate count; identifier is safe.
-		$total = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table}" );
+		// Each aggregate is cached independently so the admin "oldest_kept_at"
+		// and the dynamic retention_days settings aren't frozen. The four
+		// COUNT/GROUP BY queries below are the expensive ones; they share
+		// the UATR_Cache invalidation that fires on every INSERT.
 
-		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Aggregate count; identifier is safe, value bound via prepare().
-		$last_24h = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE created_on > %f", $now - DAY_IN_SECONDS ) );
+		$total = (int) UATR_Cache::get_or_compute(
+			'stats_total',
+			UATR_Cache::TTL_STATS,
+			static function () use ( $wpdb, $table ) {
+				// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Aggregate count; identifier is safe.
+				return (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table}" );
+			}
+		);
 
-		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Aggregate count; identifier is safe, value bound via prepare().
-		$last_7d = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE created_on > %f", $now - ( 7 * DAY_IN_SECONDS ) ) );
+		$last_24h = (int) UATR_Cache::get_or_compute(
+			'stats_last_24h',
+			UATR_Cache::TTL_STATS,
+			static function () use ( $wpdb, $table ) {
+				$now = microtime( true );
+				// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Aggregate count; identifier is safe, value bound via prepare().
+				return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE created_on > %f", $now - DAY_IN_SECONDS ) );
+			}
+		);
 
-		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Aggregate GROUP BY on custom table; identifier is safe.
-		$by_object = $wpdb->get_results( "SELECT object, COUNT(*) AS n FROM {$table} GROUP BY object ORDER BY n DESC", ARRAY_A );
+		$last_7d = (int) UATR_Cache::get_or_compute(
+			'stats_last_7d',
+			UATR_Cache::TTL_STATS,
+			static function () use ( $wpdb, $table ) {
+				$now = microtime( true );
+				// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Aggregate count; identifier is safe, value bound via prepare().
+				return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE created_on > %f", $now - ( 7 * DAY_IN_SECONDS ) ) );
+			}
+		);
 
-		$counts_by_object = array();
-		foreach ( (array) $by_object as $row ) {
-			$counts_by_object[ (string) $row['object'] ] = (int) $row['n'];
-		}
+		$counts_by_object = UATR_Cache::get_or_compute(
+			'stats_by_object',
+			UATR_Cache::TTL_STATS,
+			static function () use ( $wpdb, $table ) {
+				// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Aggregate GROUP BY on custom table; identifier is safe.
+				$rows = $wpdb->get_results( "SELECT object, COUNT(*) AS n FROM {$table} GROUP BY object ORDER BY n DESC", ARRAY_A );
+				$out  = array();
+				foreach ( (array) $rows as $row ) {
+					$out[ (string) $row['object'] ] = (int) $row['n'];
+				}
+				return $out;
+			}
+		);
 
 		return rest_ensure_response(
 			array(

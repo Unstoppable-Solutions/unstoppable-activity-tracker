@@ -33,10 +33,14 @@ jobs:
             .gitattributes
             .gitignore
             .distignore
-            .github
             README.md
             SECURITY.md
             CONTRIBUTING.md
             CHANGELOG.md
+            CLAUDE.md
+          exclude-directories: |
+            .github
+            .wordpress-org
+            tests
           include-experimental: true
 

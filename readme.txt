@@ -4,7 +4,7 @@ Donate link: https://unstoppablesolutions.app/donate
 Tags: activity log, audit log, security, monitoring, rest api
 Requires at least: 6.0
 Tested up to: 7.1
-Stable tag: 2.3.5
+Stable tag: 2.3.6
 Requires PHP: 7.4
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -107,6 +107,12 @@ Yes. Set the retention setting to 0.
 
 == Changelog ==
 
+= 2.3.6 =
+* **Performance hardening for busy / shared-hosting sites.** Aggregate read paths that previously ran `COUNT(*)` on the full events table on every request now serve from a short-lived transient cache, invalidated immediately on every new event. The REST `/stats` endpoint (the main offender), REST `/ping` event count, admin Activity Log pager count, admin Insights page count, and Insights AJAX bundle all benefit. On a site with a large events table, repeated `/stats` polls drop from four COUNTs each to zero queries between events — eliminating a plausible source of connection pressure on hosts with strict per-user MySQL connection caps.
+* **Freshness guarantee.** The cache is NOT purely TTL-based. Every successful event INSERT calls `UATR_Cache::bust()` so dashboards reflect new events within the next request, not after a timeout. The TTLs (60 s for admin aggregates, 5 min for /stats) are a fail-safe, not the primary freshness mechanism — so stats can never go permanently stale even if an invalidation is somehow missed.
+* **New: optional row-count safety cap.** A new "Row-count safety cap" setting trims the oldest rows when the events table exceeds a configured size, in addition to the existing time-based retention. Disabled by default (0 = off) so existing behaviour is preserved on upgrade. Useful on busy LMS / WooCommerce sites running Retention = 0 (keep forever) where the table could otherwise grow without bound. Minimum when enabled is 100 rows to prevent accidental "delete almost everything" typos. Shares the existing atomic lock and per-run batch cap so it can't stall a cron callback.
+* **New: `uatr_ignored_post_types` filter.** The list of post types excluded from logging (revisions, templates, nav items, etc.) is now filterable. Operators of LMS sites can extend the exclusion list to suppress one UATR INSERT per quiz submission. The default list is unchanged, so logging behaviour is preserved by default; add exclusions explicitly via the filter in your mu-plugin or theme.
+
 = 2.3.5 =
 * **Fixed: Debug Log Clear button did nothing.** The Clear button was inside a nested `<form>` (the filter controls wrapped everything in a GET form, the Clear was a POST form inside it). Nested forms are invalid HTML, so browsers submitted the outer GET form instead, and the server-side Clear handler never fired. Restructured the toolbar so the GET filter form and the POST Clear form are siblings. Also surfaces the real outcome now: a notice distinguishes "cleared", "not writable (needs SFTP)", "no log file exists", and "other error" instead of always showing success.
 * **Improved: Debug Log "enable it" help block.** When WP_DEBUG_LOG is off, the help page now (1) shows the exact wp-config.php path on your server, (2) shows a WRITABLE / READ-ONLY badge so you know whether PHP can write to it or you'll need SFTP, (3) has a "Copy" button on the snippet so the paste step is one click, and (4) includes a short "Why doesn't this plugin just enable it for me?" disclosure explaining the design choice. The snippet now wraps with BEGIN/END Unstoppable Activity Tracker comments so it's trivial to locate and remove later.
@@ -187,6 +193,9 @@ Yes. Set the retention setting to 0.
 * Full uninstall cleanup (drops table, deletes options).
 
 == Upgrade Notice ==
+
+= 2.3.6 =
+Performance hardening for busy / shared-hosting sites. Caches aggregate read paths to cut repeat COUNT(*) load on the events table, with cache busted on every event so dashboards stay fresh. New optional row-count cap. Filterable post-type ignore list. Safe drop-in upgrade; no settings changes.
 
 = 2.3.5 =
 Improves the Debug Log "enable it" help page (shows your wp-config.php path, writable status, and a copy-to-clipboard snippet) AND fixes HTTP 413 errors on large debug log downloads. No settings changes; safe drop-in upgrade.

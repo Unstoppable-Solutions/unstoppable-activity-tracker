@@ -209,7 +209,32 @@ class UATR_Events {
 		if ( ! $post instanceof WP_Post ) {
 			return true;
 		}
-		if ( in_array( $post->post_type, $this->ignored_post_types, true ) ) {
+		/**
+		 * Filter the list of post types UATR will NOT log save/trash/delete
+		 * events for. Return a modified array to add exclusions (e.g. LMS
+		 * post types that would otherwise generate one UATR INSERT per
+		 * student quiz submission).
+		 *
+		 * Example (add to the site's mu-plugin or a theme's functions.php):
+		 *
+		 *     add_filter( 'uatr_ignored_post_types', function ( $types ) {
+		 *         return array_merge( $types, array(
+		 *             'sfwd-essays',
+		 *             'sfwd-quiz',
+		 *             'sfwd-certificates',
+		 *         ) );
+		 *     } );
+		 *
+		 * The default list stays as-is so existing logging behaviour does
+		 * not change on upgrade.
+		 *
+		 * @since 2.3.6
+		 *
+		 * @param string[] $types Current list of post type slugs to ignore.
+		 * @param WP_Post  $post  The post being evaluated.
+		 */
+		$ignored = apply_filters( 'uatr_ignored_post_types', $this->ignored_post_types, $post );
+		if ( is_array( $ignored ) && in_array( $post->post_type, $ignored, true ) ) {
 			return true;
 		}
 		if ( wp_is_post_revision( $post->ID ) || wp_is_post_autosave( $post->ID ) ) {

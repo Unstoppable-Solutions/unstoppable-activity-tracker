@@ -3,7 +3,7 @@
  * Plugin Name:       Unstoppable Activity Tracker
  * Plugin URI:        https://unstoppablesolutions.app/plugins/unstoppable-activity-tracker
  * Description:       Standalone activity tracker for WordPress. Visual Insights dashboard, filterable Activity Log, CSV/JSON export, optional email digests, optional WooCommerce event tracking, and a secure REST API for external sync.
- * Version:           2.3.5
+ * Version:           2.3.6
  * Author:            Unstoppable Solutions
  * Author URI:        https://unstoppablesolutions.app
  * License:           GPL-2.0-or-later
@@ -22,7 +22,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 // Plugin constants.
-define( 'UATR_VERSION', '2.3.5' );
+define( 'UATR_VERSION', '2.3.6' );
 define( 'UATR_DB_VERSION', '1.0.0' );
 define( 'UATR_PLUGIN_FILE', __FILE__ );
 define( 'UATR_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
@@ -37,6 +37,7 @@ define( 'UATR_CRON_HOOK', 'uatr_daily_cleanup' );
 
 // Includes.
 require_once UATR_PLUGIN_DIR . 'includes/class-uatr-installer.php';
+require_once UATR_PLUGIN_DIR . 'includes/class-uatr-cache.php';
 require_once UATR_PLUGIN_DIR . 'includes/class-uatr-logger.php';
 require_once UATR_PLUGIN_DIR . 'includes/class-uatr-events.php';
 require_once UATR_PLUGIN_DIR . 'includes/class-uatr-rest-api.php';

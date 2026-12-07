@@ -159,6 +159,17 @@ class UATR_Admin {
 			)
 		);
 
+		// Row-cap safety limit (opt-in — 0 = disabled).
+		register_setting(
+			'uatr_settings',
+			UATR_OPTION_PREFIX . '_max_rows',
+			array(
+				'type'              => 'integer',
+				'sanitize_callback' => array( $this, 'sanitize_max_rows' ),
+				'default'           => 0,
+			)
+		);
+
 		// Digest settings.
 		register_setting(
 			'uatr_settings',
@@ -261,6 +272,31 @@ class UATR_Admin {
 		}
 		if ( $value > 3650 ) {
 			$value = 3650;
+		}
+		return $value;
+	}
+
+	/**
+	 * Sanitize the row-cap setting.
+	 *
+	 * 0 disables the cap entirely (default — preserves existing behaviour
+	 * for upgraders). Negative values coerce to 0. A hard floor of 100
+	 * prevents the setting from being used as a "delete almost everything"
+	 * button through a typo — anyone wanting a tiny cap can revisit.
+	 *
+	 * @param mixed $value Raw input.
+	 * @return int 0 (disabled) or >= 100.
+	 */
+	public function sanitize_max_rows( $value ) {
+		$value = (int) $value;
+		if ( $value < 0 ) {
+			return 0;
+		}
+		if ( 0 === $value ) {
+			return 0;
+		}
+		if ( $value < 100 ) {
+			return 100;
 		}
 		return $value;
 	}
@@ -418,9 +454,21 @@ class UATR_Admin {
 		$api_key        = UATR_Plugin::get_api_key();
 		$enabled        = UATR_Plugin::is_api_enabled();
 		$retention_days = (int) get_option( UATR_OPTION_PREFIX . '_retention_days', 90 );
+		$max_rows       = (int) get_option( UATR_OPTION_PREFIX . '_max_rows', 0 );
 		$endpoint_url   = rest_url( UATR_REST_NAMESPACE . '/events' );
 		$ping_url       = rest_url( UATR_REST_NAMESPACE . '/ping' );
-		$event_count    = UATR_Installer::table_exists() ? UATR_Installer::count_events() : 0;
+		// Cached via UATR_Cache so the Settings page doesn't re-COUNT the
+		// whole events table on every load. Same cache entry as REST /ping
+		// and the Insights page, busted on INSERT.
+		$event_count    = UATR_Installer::table_exists()
+			? (int) UATR_Cache::get_or_compute(
+				'event_count',
+				UATR_Cache::TTL_EVENT_COUNT,
+				static function () {
+					return UATR_Installer::count_events();
+				}
+			)
+			: 0;
 		?>
 		<div class="wrap uatr-wrap">
 			<h1><?php esc_html_e( 'Unstoppable Activity Tracker', 'unstoppable-activity-tracker' ); ?></h1>
@@ -466,6 +514,18 @@ class UATR_Admin {
 								min="0" max="3650" class="small-text">
 							<p class="description">
 								<?php esc_html_e( 'Events older than this are deleted by a daily cleanup job. Use 0 to keep events forever.', 'unstoppable-activity-tracker' ); ?>
+							</p>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row"><label for="uatr-max-rows"><?php esc_html_e( 'Row-count safety cap (optional)', 'unstoppable-activity-tracker' ); ?></label></th>
+						<td>
+							<input type="number" id="uatr-max-rows"
+								name="<?php echo esc_attr( UATR_OPTION_PREFIX . '_max_rows' ); ?>"
+								value="<?php echo esc_attr( $max_rows ); ?>"
+								min="0" step="1000" class="regular-text">
+							<p class="description">
+								<?php esc_html_e( 'If the events table ever exceeds this many rows, the daily cleanup also trims the oldest rows until it is back under the cap. Leave at 0 to disable (default). Useful on busy LMS / WooCommerce sites running Retention = 0, where the table could otherwise grow without bound. Minimum when enabled is 100.', 'unstoppable-activity-tracker' ); ?>
 							</p>
 						</td>
 					</tr>
@@ -715,14 +775,26 @@ class UATR_Admin {
 		}
 		$where_sql = implode( ' AND ', $where );
 
-		// Total count.
-		$count_sql = "SELECT COUNT(*) FROM {$table} WHERE {$where_sql}";
+		// Total count. The unfiltered view (default landing on the Activity
+		// Log page) is cached via UATR_Cache because it's the most common
+		// pageload AND the one that scales worst on big tables. Filtered
+		// views intentionally go uncached — the permutation space of
+		// (object × severity × preset) is large, caching every filtered
+		// COUNT would bloat wp_options for little gain, and users browsing
+		// a filtered view accept a slower page as the cost of narrowing.
 		if ( ! empty( $params ) ) {
+			$count_sql = "SELECT COUNT(*) FROM {$table} WHERE {$where_sql}";
 			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $count_sql interpolates only $table (safe) and $where_sql (whitelisted columns); filter values bound via prepare().
 			$total = (int) $wpdb->get_var( $wpdb->prepare( $count_sql, $params ) );
 		} else {
-			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Unfiltered count on custom table; identifier is safe.
-			$total = (int) $wpdb->get_var( $count_sql );
+			$total = (int) UATR_Cache::get_or_compute(
+				'admin_log_count_total',
+				UATR_Cache::TTL_ADMIN_LOG,
+				static function () use ( $wpdb, $table ) {
+					// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Unfiltered count on custom table; identifier is safe.
+					return (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table}" );
+				}
+			);
 		}
 
 		// Page query.

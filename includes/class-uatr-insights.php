@@ -39,7 +39,18 @@ class UATR_Insights {
 			wp_die( esc_html__( 'You do not have permission to access this page.', 'unstoppable-activity-tracker' ) );
 		}
 
-		$event_count = UATR_Installer::table_exists() ? UATR_Installer::count_events() : 0;
+		// Cached via UATR_Cache so opening the Insights page doesn't re-COUNT
+		// the whole events table on every load. Shares the same cache entry
+		// as REST /ping and gets busted on INSERT.
+		$event_count = UATR_Installer::table_exists()
+			? (int) UATR_Cache::get_or_compute(
+				'event_count',
+				UATR_Cache::TTL_EVENT_COUNT,
+				static function () {
+					return UATR_Installer::count_events();
+				}
+			)
+			: 0;
 		?>
 		<div class="wrap uatr-wrap uatr-insights-wrap">
 			<h1><?php esc_html_e( 'Insights', 'unstoppable-activity-tracker' ); ?></h1>
@@ -122,15 +133,28 @@ class UATR_Insights {
 		$now          = microtime( true );
 		$range_start  = $now - $range_seconds;
 
-		wp_send_json_success( array(
-			'range'              => $range,
-			'range_start'        => $range_start,
-			'range_end'          => $now,
-			'events_over_time'   => $this->get_events_over_time( $range_start, $range_seconds ),
-			'by_category'        => $this->get_by_category( $range_start ),
-			'top_users'          => $this->get_top_users( $range_start ),
-			'security_highlights' => $this->get_security_highlights( $range_start ),
-		) );
+		// Cache the whole four-query bundle per range. A user clicking between
+		// the range tabs (24h → 7d → 30d → 90d → back to 24h) no longer runs
+		// 16 queries; after the first click of each tab it's 0 queries until a
+		// new event lands (which busts the cache) or the TTL elapses.
+		$cache_key = 'insights_' . $range;
+		$payload   = UATR_Cache::get_or_compute(
+			$cache_key,
+			UATR_Cache::TTL_INSIGHTS,
+			function () use ( $range, $range_start, $range_seconds, $now ) {
+				return array(
+					'range'               => $range,
+					'range_start'         => $range_start,
+					'range_end'           => $now,
+					'events_over_time'    => $this->get_events_over_time( $range_start, $range_seconds ),
+					'by_category'         => $this->get_by_category( $range_start ),
+					'top_users'           => $this->get_top_users( $range_start ),
+					'security_highlights' => $this->get_security_highlights( $range_start ),
+				);
+			}
+		);
+
+		wp_send_json_success( $payload );
 	}
 
 	/**
