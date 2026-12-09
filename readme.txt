@@ -3,7 +3,7 @@ Contributors: paramedic192
 Donate link: https://unstoppablesolutions.app/donate
 Tags: activity log, audit log, security, monitoring, rest api
 Requires at least: 6.0
-Tested up to: 7.1
+Tested up to: 7.2
 Stable tag: 2.3.7
 Requires PHP: 7.4
 License: GPL-2.0-or-later
@@ -203,7 +203,7 @@ Yes. Set the retention setting to 0.
 == Upgrade Notice ==
 
 = 2.3.7 =
-Security hardening: UATR now writes a fenced wp-content/.htaccess block on activation to deny HTTP access to the WordPress debug log, closing the Wordfence-flagged "publicly readable debug.log" risk. Apache and LiteSpeed auto-protected; nginx shows a copy-paste snippet. No new DB queries or cron.
+Security hardening: UATR writes a fenced wp-content/.htaccess block on activation to deny public HTTP access to the WordPress debug log, closing the Wordfence-flagged risk. Apache/LiteSpeed auto-protected; nginx shows a copy-paste snippet. No new DB queries, cron, or polling.
 
 = 2.3.6 =
 Performance hardening for busy / shared-hosting sites. Caches aggregate read paths to cut repeat COUNT(*) load on the events table, with cache busted on every event so dashboards stay fresh. New optional row-count cap. Filterable post-type ignore list. Safe drop-in upgrade; no settings changes.
