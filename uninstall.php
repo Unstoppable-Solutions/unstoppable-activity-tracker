@@ -41,6 +41,7 @@ $uatr_options = array(
 	'uatr_cleanup_lock',
 	'uatr_max_rows',
 	'uatr_cache_last_bust',
+	'uatr_debug_log_guard',
 );
 foreach ( $uatr_options as $uatr_opt ) {
 	delete_option( $uatr_opt );
@@ -62,6 +63,19 @@ $uatr_cache_keys = array(
 );
 foreach ( $uatr_cache_keys as $uatr_cache_key ) {
 	delete_transient( $uatr_cache_key );
+}
+
+// Remove the fenced Debug Log Guard block from wp-content/.htaccess, if
+// present. Loads the class ad-hoc because uninstall.php runs without the
+// plugin's normal bootstrap. Uses WordPress's insert_with_markers() with
+// an empty block, which deletes ONLY the fenced section and leaves all
+// other .htaccess content (LiteSpeed Cache, Wordfence, WP rewrites) intact.
+$uatr_guard_file = __DIR__ . '/includes/class-uatr-debug-log-guard.php';
+if ( file_exists( $uatr_guard_file ) ) {
+	require_once $uatr_guard_file;
+	if ( class_exists( 'UATR_Debug_Log_Guard' ) ) {
+		UATR_Debug_Log_Guard::remove_htaccess_block();
+	}
 }
 
 // Unschedule crons.

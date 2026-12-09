@@ -4,7 +4,7 @@ Donate link: https://unstoppablesolutions.app/donate
 Tags: activity log, audit log, security, monitoring, rest api
 Requires at least: 6.0
 Tested up to: 7.1
-Stable tag: 2.3.6
+Stable tag: 2.3.7
 Requires PHP: 7.4
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -107,7 +107,15 @@ Yes. Set the retention setting to 0.
 
 == Changelog ==
 
+= 2.3.7 =
+* **Security: Debug Log is no longer publicly readable.** Wordfence and other security scanners have been flagging WordPress sites where `wp-content/debug.log` can be fetched over HTTP by anyone who guesses the URL. Debug logs routinely contain SQL queries, filesystem paths, stack traces, and sometimes POST bodies — this is a real disclosure risk. On activation, UATR now writes a fenced block into `wp-content/.htaccess` that denies HTTP access to the resolved debug log file (works on Apache and LiteSpeed). The block is written using WordPress's own `insert_with_markers()` so it coexists with LiteSpeed Cache, Wordfence, WP core rewrites, and any other `# BEGIN … # END` block — none of those are touched.
+* **Server-aware guidance when auto-protection can't apply.** On nginx (which does not read .htaccess) and when the log lives outside `wp-content`, the Debug Log admin page now shows a warning banner with the exact server-specific snippet to paste. A one-click "Re-check now" button runs a single HEAD probe against the log URL to confirm the fix worked. The probe fires only on activation and on explicit button clicks — never from cron, AJAX, REST, or a regular pageload — so there are no new MySQL queries, no background polling, and no recurring tasks.
+* **Custom `WP_DEBUG_LOG` paths respected.** The guard resolves the actual log path from the WordPress constant (`true` → default, a string → that exact file) and generates the deny rule for that specific filename. A custom path above the webroot is already unreachable; a custom path inside a sibling directory is flagged in the banner with instructions.
+* **Permission hardening audit.** All existing debug-log actions (view, download, clear) were already gated by `current_user_can( 'manage_options' )` and nonce checks; the new "Re-check" action uses the same pattern. No UATR REST or AJAX endpoint exposes debug log contents.
+* **Uninstall removes the fence.** On full plugin uninstall, the fenced `.htaccess` block is removed (again via `insert_with_markers()`, so neighbouring rules are untouched). On deactivation the block is left in place — the rule remains valuable even without UATR running.
+
 = 2.3.6 =
+* **Performance hardening for busy / shared-hosting sites.** Aggregate read paths that previously ran `COUNT(*)` on the full events table on every request now serve from a short-lived transient cache, invalidated immediately on every new event. The REST `/stats` endpoint (the main offender), REST `/ping` event count, admin Activity Log pager count, admin Insights page count, and Insights AJAX bundle all benefit. On a site with a large events table, repeated `/stats` polls drop from four COUNTs each to zero queries between events — eliminating a plausible source of connection pressure on hosts with strict per-user MySQL connection caps.
 * **Performance hardening for busy / shared-hosting sites.** Aggregate read paths that previously ran `COUNT(*)` on the full events table on every request now serve from a short-lived transient cache, invalidated immediately on every new event. The REST `/stats` endpoint (the main offender), REST `/ping` event count, admin Activity Log pager count, admin Insights page count, and Insights AJAX bundle all benefit. On a site with a large events table, repeated `/stats` polls drop from four COUNTs each to zero queries between events — eliminating a plausible source of connection pressure on hosts with strict per-user MySQL connection caps.
 * **Freshness guarantee.** The cache is NOT purely TTL-based. Every successful event INSERT calls `UATR_Cache::bust()` so dashboards reflect new events within the next request, not after a timeout. The TTLs (60 s for admin aggregates, 5 min for /stats) are a fail-safe, not the primary freshness mechanism — so stats can never go permanently stale even if an invalidation is somehow missed.
 * **New: optional row-count safety cap.** A new "Row-count safety cap" setting trims the oldest rows when the events table exceeds a configured size, in addition to the existing time-based retention. Disabled by default (0 = off) so existing behaviour is preserved on upgrade. Useful on busy LMS / WooCommerce sites running Retention = 0 (keep forever) where the table could otherwise grow without bound. Minimum when enabled is 100 rows to prevent accidental "delete almost everything" typos. Shares the existing atomic lock and per-run batch cap so it can't stall a cron callback.
@@ -193,6 +201,9 @@ Yes. Set the retention setting to 0.
 * Full uninstall cleanup (drops table, deletes options).
 
 == Upgrade Notice ==
+
+= 2.3.7 =
+Security hardening: UATR now writes a fenced wp-content/.htaccess block on activation to deny HTTP access to the WordPress debug log, closing the Wordfence-flagged "publicly readable debug.log" risk. Apache and LiteSpeed auto-protected; nginx shows a copy-paste snippet. No new DB queries or cron.
 
 = 2.3.6 =
 Performance hardening for busy / shared-hosting sites. Caches aggregate read paths to cut repeat COUNT(*) load on the events table, with cache busted on every event so dashboards stay fresh. New optional row-count cap. Filterable post-type ignore list. Safe drop-in upgrade; no settings changes.

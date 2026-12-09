@@ -327,6 +327,24 @@ class UATR_Debug_Log {
 			$this->download_log();
 			exit;
 		}
+
+		// Re-check public accessibility of the debug log. One HEAD request
+		// fired on an explicit admin click — never polled. See
+		// class-uatr-debug-log-guard.php for the one-shot design.
+		if ( isset( $_POST['uatr_debug_guard_recheck'] ) ) {
+			check_admin_referer( 'uatr_debug_guard_recheck' );
+			if ( class_exists( 'UATR_Debug_Log_Guard' ) ) {
+				// try_write=true so a missing block is (re)created on the same click.
+				UATR_Debug_Log_Guard::refresh_state( true );
+			}
+			wp_safe_redirect(
+				add_query_arg(
+					array( 'guard_rechecked' => '1' ),
+					menu_page_url( self::PAGE_SLUG, false )
+				)
+			);
+			exit;
+		}
 	}
 
 	/**
@@ -515,6 +533,8 @@ class UATR_Debug_Log {
 					<p><?php esc_html_e( 'The debug log file could not be opened for truncation. Check the server error log for details.', 'unstoppable-activity-tracker' ); ?></p>
 				</div>
 			<?php endif; ?>
+
+			<?php $this->render_guard_banner(); ?>
 
 			<?php $this->render_status_card( $state ); ?>
 
@@ -871,5 +891,246 @@ class UATR_Debug_Log {
 			</script>
 		</div>
 		<?php
+	}
+
+	/* ================================================================
+	 * Public-accessibility banner (2.3.7)
+	 * ================================================================ */
+
+	/**
+	 * Warning banner at the top of the Debug Log page.
+	 *
+	 * Reads the cached guard state (one option read; NO HTTP request on
+	 * normal pageloads) and renders:
+	 *   - Nothing when the log is protected OR not applicable.
+	 *   - A plain-English warning with server-specific instructions when
+	 *     the log is reachable from the public internet, or when auto-
+	 *     protection couldn't be applied (nginx / unknown server / log
+	 *     outside wp-content / htaccess write failed).
+	 *
+	 * The HEAD probe that FILLS the state option runs only on activation
+	 * and on the explicit "Re-check" button — never from this method.
+	 */
+	private function render_guard_banner() {
+		if ( ! class_exists( 'UATR_Debug_Log_Guard' ) ) {
+			return;
+		}
+
+		$state   = UATR_Debug_Log_Guard::get_state();
+		$flashed = isset( $_GET['guard_rechecked'] ) ? '1' === $_GET['guard_rechecked'] : false; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only flash after a nonce-verified POST redirect.
+
+		if ( $flashed ) {
+			?>
+			<div class="notice notice-success is-dismissible">
+				<p><?php esc_html_e( 'Debug log protection re-checked.', 'unstoppable-activity-tracker' ); ?></p>
+			</div>
+			<?php
+		}
+
+		// Nothing to warn about: log not enabled, or living somewhere the
+		// guard can't reach but is assumed safe (above the webroot).
+		if ( in_array( $state['method'], array( 'none_needed', 'skipped_outside' ), true ) && true === (bool) $state['protected'] ) {
+			return;
+		}
+
+		// If the state record was never written (option missing before
+		// activation ran), bail quietly — nothing to say yet.
+		if ( empty( $state['log_path'] ) && 0 === (int) $state['checked_at'] ) {
+			return;
+		}
+
+		$is_protected = (bool) $state['protected'];
+		$server       = (string) $state['server'];
+		$log_path     = (string) $state['log_path'];
+		$log_url      = (string) $state['log_url'];
+		$method       = (string) $state['method'];
+		$status       = (int) $state['http_status'];
+		$filename     = '' !== $log_path ? basename( $log_path ) : 'debug.log';
+
+		$box_class = $is_protected ? 'notice notice-success' : 'notice notice-error';
+		?>
+		<div class="<?php echo esc_attr( $box_class ); ?> uatr-debug-guard">
+			<h2 style="margin-top:0.5em;">
+				<?php
+				if ( $is_protected ) {
+					esc_html_e( 'Debug log is protected from public HTTP access', 'unstoppable-activity-tracker' );
+				} else {
+					esc_html_e( 'Debug log appears to be publicly readable', 'unstoppable-activity-tracker' );
+				}
+				?>
+			</h2>
+
+			<p>
+				<?php
+				if ( $is_protected ) {
+					if ( 'htaccess' === $method ) {
+						printf(
+							/* translators: 1: log file basename, 2: server name */
+							esc_html__( 'A deny rule has been added to wp-content/.htaccess and %2$s is blocking anonymous requests to %1$s. Status code observed: %3$d.', 'unstoppable-activity-tracker' ),
+							'<code>' . esc_html( $filename ) . '</code>',
+							esc_html( self::server_label( $server ) ),
+							esc_html( (string) $status )
+						);
+					} elseif ( 'skipped_outside' === $method ) {
+						printf(
+							/* translators: %s: absolute log path */
+							esc_html__( 'The debug log lives OUTSIDE wp-content (%s). We did not touch any .htaccess files; a path chosen outside wp-content is typically above the webroot and already unreachable. If this path IS web-accessible, add a deny rule for it in the appropriate .htaccess or server config.', 'unstoppable-activity-tracker' ),
+							'<code>' . esc_html( $log_path ) . '</code>'
+						);
+					} else {
+						esc_html_e( 'An external check returned a blocked response, so the file does not appear to be publicly readable.', 'unstoppable-activity-tracker' );
+					}
+				} else {
+					printf(
+						/* translators: 1: log file basename, 2: full log URL, 3: HTTP status */
+						esc_html__( 'A HEAD request to %2$s returned HTTP %3$d, which means %1$s is reachable by anyone on the internet. Debug logs often contain SQL queries, filesystem paths, stack traces, and sometimes POST bodies — this is the Wordfence-flagged risk.', 'unstoppable-activity-tracker' ),
+						'<code>' . esc_html( $filename ) . '</code>',
+						'<a href="' . esc_url( $log_url ) . '" target="_blank" rel="noopener noreferrer"><code>' . esc_html( $log_url ) . '</code></a>',
+						esc_html( (string) $status )
+					);
+				}
+				?>
+			</p>
+
+			<?php if ( ! $is_protected ) : ?>
+				<?php $this->render_guard_fix_instructions( $server, $filename ); ?>
+			<?php endif; ?>
+
+			<form method="post" action="<?php echo esc_url( admin_url( 'admin.php?page=' . self::PAGE_SLUG ) ); ?>" class="uatr-debug-inline-form" style="margin: 0.75em 0;">
+				<?php wp_nonce_field( 'uatr_debug_guard_recheck' ); ?>
+				<input type="hidden" name="uatr_debug_guard_recheck" value="1" />
+				<button type="submit" class="button button-secondary">
+					<?php esc_html_e( 'Re-check now', 'unstoppable-activity-tracker' ); ?>
+				</button>
+				<?php if ( $state['checked_at'] > 0 ) : ?>
+					<span class="uatr-debug-guard-meta">
+						<?php
+						printf(
+							/* translators: %s: human-readable time diff */
+							esc_html__( 'last checked %s ago', 'unstoppable-activity-tracker' ),
+							esc_html( human_time_diff( (int) $state['checked_at'], time() ) )
+						);
+						?>
+					</span>
+				<?php endif; ?>
+			</form>
+		</div>
+		<?php
+	}
+
+	/**
+	 * Server-specific "here's the config snippet" help.
+	 *
+	 * Covers:
+	 *   - Apache / LiteSpeed: shows the exact .htaccess block, explains that
+	 *     the plugin already tried to write it, and tells the admin where to
+	 *     paste it manually if the write failed (permissions, read-only FS).
+	 *   - nginx: shows a `location` block for the server config; explains we
+	 *     cannot write nginx config from PHP and why.
+	 *   - IIS: shows a <requestFiltering> snippet for web.config.
+	 *   - unknown: lists both Apache and nginx options.
+	 *
+	 * @param string $server   detect_server() output.
+	 * @param string $filename Just the basename of the debug log.
+	 */
+	private function render_guard_fix_instructions( $server, $filename ) {
+		$safe_fname = esc_html( $filename );
+
+		$htaccess_snippet =
+			"# BEGIN Unstoppable Activity Tracker — debug log\n" .
+			"<Files \"{$filename}\">\n" .
+			"    <IfModule mod_authz_core.c>\n" .
+			"        Require all denied\n" .
+			"    </IfModule>\n" .
+			"    <IfModule !mod_authz_core.c>\n" .
+			"        Order allow,deny\n" .
+			"        Deny from all\n" .
+			"    </IfModule>\n" .
+			"</Files>\n" .
+			"# END Unstoppable Activity Tracker — debug log";
+
+		$nginx_snippet =
+			"# In your server { } block (reload nginx after editing):\n" .
+			"location ~* /wp-content/.*\\.log$ {\n" .
+			"    deny all;\n" .
+			"    return 404;\n" .
+			"}";
+
+		$iis_snippet =
+			"<!-- In wp-content/web.config (create if missing): -->\n" .
+			"<configuration>\n" .
+			"  <system.webServer>\n" .
+			"    <security>\n" .
+			"      <requestFiltering>\n" .
+			"        <denyUrlSequences>\n" .
+			"          <add sequence=\"{$filename}\" />\n" .
+			"        </denyUrlSequences>\n" .
+			"      </requestFiltering>\n" .
+			"    </security>\n" .
+			"  </system.webServer>\n" .
+			"</configuration>";
+
+		?>
+		<div class="uatr-debug-guard-fix">
+			<?php if ( 'apache' === $server || 'litespeed' === $server ) : ?>
+				<p>
+					<strong><?php esc_html_e( 'Fix:', 'unstoppable-activity-tracker' ); ?></strong>
+					<?php esc_html_e( 'The plugin tried to add the following block to wp-content/.htaccess and the HEAD probe says it is not being honored. Most likely the file is not writable by PHP, or another plugin/server rule is overriding it. Paste this block manually at the bottom of wp-content/.htaccess (or create the file) and re-check:', 'unstoppable-activity-tracker' ); ?>
+				</p>
+				<pre class="uatr-debug-snippet"><?php echo esc_html( $htaccess_snippet ); ?></pre>
+
+			<?php elseif ( 'nginx' === $server ) : ?>
+				<p>
+					<strong><?php esc_html_e( 'Fix (nginx):', 'unstoppable-activity-tracker' ); ?></strong>
+					<?php esc_html_e( 'nginx does not read .htaccess files. Add this to the server { } block in your nginx config and reload nginx. On managed hosting, your host may need to apply the rule for you.', 'unstoppable-activity-tracker' ); ?>
+				</p>
+				<pre class="uatr-debug-snippet"><?php echo esc_html( $nginx_snippet ); ?></pre>
+
+			<?php elseif ( 'iis' === $server ) : ?>
+				<p>
+					<strong><?php esc_html_e( 'Fix (IIS):', 'unstoppable-activity-tracker' ); ?></strong>
+					<?php esc_html_e( 'Add a deny-url rule to wp-content/web.config:', 'unstoppable-activity-tracker' ); ?>
+				</p>
+				<pre class="uatr-debug-snippet"><?php echo esc_html( $iis_snippet ); ?></pre>
+
+			<?php else : ?>
+				<p>
+					<strong><?php esc_html_e( 'Fix:', 'unstoppable-activity-tracker' ); ?></strong>
+					<?php
+					printf(
+						/* translators: %s: log basename */
+						esc_html__( 'We could not identify the webserver. If it is Apache or LiteSpeed, paste the first block into wp-content/.htaccess. If it is nginx, apply the second block to the server config. Either way the goal is to deny HTTP access to %s.', 'unstoppable-activity-tracker' ),
+						'<code>' . $safe_fname . '</code>' // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- $safe_fname was esc_html()'d at assignment.
+					);
+					?>
+				</p>
+				<p><strong><?php esc_html_e( 'Apache / LiteSpeed (wp-content/.htaccess)', 'unstoppable-activity-tracker' ); ?></strong></p>
+				<pre class="uatr-debug-snippet"><?php echo esc_html( $htaccess_snippet ); ?></pre>
+				<p><strong><?php esc_html_e( 'nginx (server config)', 'unstoppable-activity-tracker' ); ?></strong></p>
+				<pre class="uatr-debug-snippet"><?php echo esc_html( $nginx_snippet ); ?></pre>
+			<?php endif; ?>
+		</div>
+		<?php
+	}
+
+	/**
+	 * Human-readable server label for the banner copy.
+	 *
+	 * @param string $server detect_server() output.
+	 * @return string
+	 */
+	private static function server_label( $server ) {
+		switch ( $server ) {
+			case 'apache':
+				return 'Apache';
+			case 'litespeed':
+				return 'LiteSpeed';
+			case 'nginx':
+				return 'nginx';
+			case 'iis':
+				return 'IIS';
+			default:
+				return __( 'your webserver', 'unstoppable-activity-tracker' );
+		}
 	}
 }
