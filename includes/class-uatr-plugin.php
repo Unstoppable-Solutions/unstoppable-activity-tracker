@@ -236,6 +236,15 @@ class UATR_Plugin {
 		// Schedule digest cron if the feature is enabled (on reactivation after settings exist).
 		UATR_Digest::maybe_schedule();
 
+		// Install the Debug Log Guard: write the wp-content/.htaccess deny
+		// rule if we're on Apache/LiteSpeed and the log sits inside wp-content,
+		// then run a single HEAD probe to verify. No cron, no transient, no
+		// background work — one-shot setup at activation. See
+		// class-uatr-debug-log-guard.php for the design-constraints story.
+		if ( class_exists( 'UATR_Debug_Log_Guard' ) ) {
+			UATR_Debug_Log_Guard::install();
+		}
+
 		flush_rewrite_rules();
 	}
 
