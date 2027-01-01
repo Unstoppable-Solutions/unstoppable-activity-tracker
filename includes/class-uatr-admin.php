@@ -908,7 +908,16 @@ class UATR_Admin {
 								<td><?php echo esc_html( $row['username'] ? $row['username'] : '—' ); ?></td>
 								<td><?php echo esc_html( $row['object'] ); ?></td>
 								<td><?php echo esc_html( $row['event_type'] ); ?></td>
-								<td><?php echo esc_html( $row['message'] ); ?></td>
+								<td>
+									<?php
+									echo esc_html( $row['message'] );
+									// Render a disclosure block for events that carry structured meta.
+									// Covers the 2.3.0 Downtime Forensics site_state snapshots and the
+									// 2.3.11 WC product changes dict, plus generic meta key/value pairs
+									// for any other event that stored it. Empty meta = no disclosure.
+									$this->render_event_meta_disclosure( $row['meta'] );
+									?>
+								</td>
 								<td><?php echo esc_html( $row['ip'] ); ?></td>
 							</tr>
 						<?php endforeach; ?>
@@ -933,6 +942,157 @@ class UATR_Admin {
 					</div>
 				</div>
 			<?php endif; ?>
+		</div>
+		<?php
+	}
+
+	/**
+	 * Render a disclosure block below an Activity Log message that exposes
+	 * the event's structured meta, when present.
+	 *
+	 * Three shapes of meta get special formatting:
+	 *   - `site_state` (Downtime Forensics snapshots from 2.3.0) —
+	 *     formatted as a compact pill row: WP version · Theme · PHP ·
+	 *     "N plugins active" with an expandable list.
+	 *   - `changes` (WC product field diffs from 2.3.11) — formatted as
+	 *     a small table of field / old → new rows.
+	 *   - Everything else — rendered as a simple `key: value` list.
+	 *
+	 * Meta that is null, empty, or unparseable renders nothing — the
+	 * disclosure caret only appears when there's actually something to
+	 * show, so the table stays scannable.
+	 *
+	 * @param string|null $meta_json Raw JSON from the `meta` column.
+	 */
+	private function render_event_meta_disclosure( $meta_json ) {
+		if ( empty( $meta_json ) ) {
+			return;
+		}
+		$meta = json_decode( (string) $meta_json, true );
+		if ( ! is_array( $meta ) || empty( $meta ) ) {
+			return;
+		}
+
+		// Hide trivial meta that only contains an ID or the option name,
+		// since it duplicates what's already in the message or the Object
+		// column.
+		$trivial_only_keys = array( 'product_id', 'order_id', 'coupon_id', 'option' );
+		$non_trivial = array_diff_key( $meta, array_flip( $trivial_only_keys ) );
+		if ( empty( $non_trivial ) ) {
+			return;
+		}
+
+		?>
+		<details class="uatr-event-meta">
+			<summary><?php esc_html_e( 'Details', 'unstoppable-activity-tracker' ); ?></summary>
+			<div class="uatr-event-meta-body">
+				<?php
+				// site_state — Downtime Forensics snapshot.
+				if ( ! empty( $meta['site_state'] ) && is_array( $meta['site_state'] ) ) {
+					$this->render_site_state_block( $meta['site_state'] );
+				}
+				// changes — WC product field diffs.
+				if ( ! empty( $meta['changes'] ) && is_array( $meta['changes'] ) ) {
+					$this->render_changes_block( $meta['changes'] );
+				}
+				// Generic key/value fallback for everything else we haven't
+				// already rendered above (excluding the trivial keys and the
+				// two structured shapes we just handled).
+				$shown_keys = array_merge( $trivial_only_keys, array( 'site_state', 'changes', 'old', 'new' ) );
+				$rest = array_diff_key( $meta, array_flip( $shown_keys ) );
+				if ( ! empty( $rest ) ) {
+					echo '<ul class="uatr-event-meta-kv">';
+					foreach ( $rest as $k => $v ) {
+						$v_disp = is_scalar( $v ) ? (string) $v : wp_json_encode( $v );
+						printf(
+							'<li><span class="uatr-event-meta-k">%s</span>: <span class="uatr-event-meta-v">%s</span></li>',
+							esc_html( (string) $k ),
+							esc_html( (string) $v_disp )
+						);
+					}
+					echo '</ul>';
+				}
+				// Explicit old/new pair (option changes) shown inline when
+				// it's present — duplicates the inline message diff on
+				// short values, but fills in the gap for truncated ones.
+				if ( isset( $meta['old'] ) || isset( $meta['new'] ) ) {
+					echo '<div class="uatr-event-meta-diff">';
+					echo '<div><strong>' . esc_html__( 'Before', 'unstoppable-activity-tracker' ) . '</strong><pre>' . esc_html( (string) ( $meta['old'] ?? '' ) ) . '</pre></div>';
+					echo '<div><strong>' . esc_html__( 'After', 'unstoppable-activity-tracker' ) . '</strong><pre>' . esc_html( (string) ( $meta['new'] ?? '' ) ) . '</pre></div>';
+					echo '</div>';
+				}
+				?>
+			</div>
+		</details>
+		<?php
+	}
+
+	/**
+	 * Render the site_state snapshot (Downtime Forensics).
+	 *
+	 * @param array $state Snapshot array from capture_site_state().
+	 */
+	private function render_site_state_block( $state ) {
+		$pill = static function ( $label, $value ) {
+			return '<span class="uatr-event-meta-pill"><span class="uatr-event-meta-pill-k">'
+				. esc_html( $label ) . '</span>'
+				. esc_html( (string) $value ) . '</span>';
+		};
+		$plugins = isset( $state['active_plugins'] ) && is_array( $state['active_plugins'] ) ? $state['active_plugins'] : array();
+		?>
+		<div class="uatr-event-meta-section">
+			<div class="uatr-event-meta-section-title"><?php esc_html_e( 'Site state at event time', 'unstoppable-activity-tracker' ); ?></div>
+			<div class="uatr-event-meta-pills">
+				<?php if ( isset( $state['wp_version'] ) ) { echo $pill( 'WP', $state['wp_version'] ); } // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- pill helper escapes both args. ?>
+				<?php if ( isset( $state['php_version'] ) ) { echo $pill( 'PHP', $state['php_version'] ); } // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- same. ?>
+				<?php if ( isset( $state['active_theme'] ) ) {
+					$theme_v = isset( $state['theme_version'] ) ? ' ' . $state['theme_version'] : '';
+					echo $pill( 'Theme', $state['active_theme'] . $theme_v ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- same.
+				} ?>
+				<?php echo $pill( sprintf( /* translators: %d: plugin count */ _n( '%d plugin active', '%d plugins active', count( $plugins ), 'unstoppable-activity-tracker' ), count( $plugins ) ), '' ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- same. ?>
+			</div>
+			<?php if ( ! empty( $plugins ) ) : ?>
+				<details class="uatr-event-meta-nested">
+					<summary><?php esc_html_e( 'Active plugins', 'unstoppable-activity-tracker' ); ?></summary>
+					<ul class="uatr-event-meta-plugin-list">
+						<?php foreach ( $plugins as $p ) : ?>
+							<li><code><?php echo esc_html( (string) $p ); ?></code></li>
+						<?php endforeach; ?>
+					</ul>
+				</details>
+			<?php endif; ?>
+		</div>
+		<?php
+	}
+
+	/**
+	 * Render a WC product (or future) field-changes block.
+	 *
+	 * @param array $changes Map of { short_key => {label, kind, old, new} }.
+	 */
+	private function render_changes_block( $changes ) {
+		?>
+		<div class="uatr-event-meta-section">
+			<div class="uatr-event-meta-section-title"><?php esc_html_e( 'Field changes', 'unstoppable-activity-tracker' ); ?></div>
+			<table class="uatr-event-meta-changes">
+				<thead>
+					<tr>
+						<th><?php esc_html_e( 'Field', 'unstoppable-activity-tracker' ); ?></th>
+						<th><?php esc_html_e( 'Before', 'unstoppable-activity-tracker' ); ?></th>
+						<th><?php esc_html_e( 'After', 'unstoppable-activity-tracker' ); ?></th>
+					</tr>
+				</thead>
+				<tbody>
+				<?php foreach ( $changes as $c ) :
+					if ( ! is_array( $c ) ) { continue; } ?>
+					<tr>
+						<td><?php echo esc_html( isset( $c['label'] ) ? (string) $c['label'] : '' ); ?></td>
+						<td><code><?php echo esc_html( isset( $c['old'] ) ? (string) $c['old'] : '' ); ?></code></td>
+						<td><code><?php echo esc_html( isset( $c['new'] ) ? (string) $c['new'] : '' ); ?></code></td>
+					</tr>
+				<?php endforeach; ?>
+				</tbody>
+			</table>
 		</div>
 		<?php
 	}

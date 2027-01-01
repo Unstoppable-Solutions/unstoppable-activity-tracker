@@ -538,3 +538,110 @@
 	font-size: 12px;
 	line-height: 1.5;
 }
+
+/* ==============================================================
+ * Activity Log event-meta disclosure (2.3.12)
+ * ============================================================== */
+
+.uatr-event-meta {
+	margin-top: 6px;
+	font-size: 12px;
+}
+.uatr-event-meta > summary {
+	cursor: pointer;
+	color: #6d3bbb;
+	font-weight: 600;
+	list-style: none;
+	display: inline-block;
+	padding: 2px 8px;
+	border-radius: 4px;
+	background: #f6f0ff;
+	border: 1px solid #ddd0f3;
+}
+.uatr-event-meta > summary::-webkit-details-marker { display: none; }
+.uatr-event-meta[open] > summary { background: #ede0ff; }
+
+.uatr-event-meta-body {
+	margin-top: 8px;
+	padding: 10px 12px;
+	background: #fafafa;
+	border: 1px solid #e3e3e6;
+	border-radius: 6px;
+}
+
+.uatr-event-meta-section + .uatr-event-meta-section { margin-top: 12px; }
+.uatr-event-meta-section-title {
+	font-weight: 600;
+	color: #3a3a3f;
+	margin-bottom: 6px;
+}
+
+.uatr-event-meta-pills {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+.uatr-event-meta-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 3px 9px;
+	border-radius: 999px;
+	background: #fff;
+	border: 1px solid #dcdcde;
+	font-size: 12px;
+}
+.uatr-event-meta-pill-k {
+	font-weight: 600;
+	color: #6d3bbb;
+}
+
+.uatr-event-meta-nested { margin-top: 8px; }
+.uatr-event-meta-nested > summary {
+	cursor: pointer;
+	color: #50575e;
+	font-size: 12px;
+}
+.uatr-event-meta-plugin-list {
+	margin: 6px 0 0 16px;
+	columns: 2;
+	column-gap: 20px;
+}
+
+.uatr-event-meta-changes {
+	width: 100%;
+	border-collapse: collapse;
+	background: #fff;
+}
+.uatr-event-meta-changes th, .uatr-event-meta-changes td {
+	padding: 4px 8px;
+	border: 1px solid #e3e3e6;
+	text-align: left;
+	font-size: 12px;
+}
+.uatr-event-meta-changes th { background: #f6f7f7; font-weight: 600; }
+.uatr-event-meta-changes td code { background: transparent; padding: 0; }
+
+.uatr-event-meta-kv { margin: 0; padding: 0; list-style: none; }
+.uatr-event-meta-kv li { padding: 2px 0; }
+.uatr-event-meta-k { font-weight: 600; color: #50575e; }
+.uatr-event-meta-v { color: #3a3a3f; }
+
+.uatr-event-meta-diff {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 12px;
+	margin-top: 8px;
+}
+.uatr-event-meta-diff pre {
+	margin: 4px 0 0;
+	padding: 8px 10px;
+	background: #fff;
+	border: 1px solid #e3e3e6;
+	border-radius: 4px;
+	font-size: 11px;
+	max-height: 120px;
+	overflow: auto;
+	white-space: pre-wrap;
+	word-break: break-all;
+}
