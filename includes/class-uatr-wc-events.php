@@ -25,6 +25,42 @@ class UATR_WC_Events {
 	private $logger;
 
 	/**
+	 * Per-request snapshot of product field values captured BEFORE a save,
+	 * keyed by product ID. Written by snapshot_product_before_save(),
+	 * consumed and deleted by on_product_updated().
+	 *
+	 * Static because hooks may fire on distinct instances of this class
+	 * across the same request (in practice they don't, but defensive).
+	 *
+	 * @var array<int,array<string,mixed>>
+	 */
+	private static $pre_save_snapshots = array();
+
+	/**
+	 * Product fields we diff on update. Map of "short field name used in
+	 * change notices" => array( post_meta key | post field, human label ).
+	 *
+	 * 'post_title' and 'post_status' are wp_posts columns, read via
+	 * get_post_field(); everything else is postmeta read via get_post_meta().
+	 *
+	 * Fields chosen for merchant-visible signal (price, stock, SKU, name,
+	 * status). Description / long_description intentionally excluded: too
+	 * long to diff inline, and WordPress's own post-revisions system
+	 * already captures rich-text changes.
+	 *
+	 * @var array<string,array{source:string,key:string,label:string,kind:string}>
+	 */
+	private static $tracked_product_fields = array(
+		'name'           => array( 'source' => 'post_field', 'key' => 'post_title',  'label' => 'name',           'kind' => 'string' ),
+		'status'         => array( 'source' => 'post_field', 'key' => 'post_status', 'label' => 'status',         'kind' => 'string' ),
+		'price'          => array( 'source' => 'postmeta',   'key' => '_regular_price', 'label' => 'price',        'kind' => 'money'  ),
+		'sale_price'     => array( 'source' => 'postmeta',   'key' => '_sale_price',    'label' => 'sale price',   'kind' => 'money'  ),
+		'stock'          => array( 'source' => 'postmeta',   'key' => '_stock',         'label' => 'stock',        'kind' => 'int'    ),
+		'stock_status'   => array( 'source' => 'postmeta',   'key' => '_stock_status',  'label' => 'stock status', 'kind' => 'string' ),
+		'sku'            => array( 'source' => 'postmeta',   'key' => '_sku',           'label' => 'SKU',          'kind' => 'string' ),
+	);
+
+	/**
 	 * Constructor — only registers hooks if WooCommerce is loaded.
 	 *
 	 * @param UATR_Logger $logger Logger instance.
@@ -52,6 +88,10 @@ class UATR_WC_Events {
 		// Products — these fire on the WP post hooks because WC products are a CPT.
 		// We filter in the handler to only act on 'product' post type.
 		add_action( 'woocommerce_new_product', array( $this, 'on_product_created' ), 10, 1 );
+		// Snapshot the PRE-save field values before WC writes the update.
+		// Priority 9 runs before any other listener can mutate the object.
+		// Passed args: ( $product, $data_store ).
+		add_action( 'woocommerce_before_product_object_save', array( $this, 'snapshot_product_before_save' ), 9, 2 );
 		add_action( 'woocommerce_update_product', array( $this, 'on_product_updated' ), 10, 1 );
 		add_action( 'woocommerce_delete_product', array( $this, 'on_product_deleted' ), 10, 1 );
 
@@ -230,29 +270,169 @@ class UATR_WC_Events {
 	}
 
 	/**
+	 * Snapshot a product's tracked field values BEFORE WC writes the
+	 * update. The snapshot is stored in a per-request static property
+	 * keyed by product ID and consumed by on_product_updated().
+	 *
+	 * Only snapshots existing products (id > 0). New products go through
+	 * woocommerce_new_product instead and have no prior state to diff.
+	 *
+	 * Reads directly from wp_posts / wp_postmeta (via get_post_field() and
+	 * get_post_meta()) rather than from the passed $product object,
+	 * because at this hook the object in memory already contains the NEW
+	 * values the user is about to save. wp_posts / wp_postmeta still hold
+	 * the OLD values until WC's save() commits.
+	 *
+	 * @param WC_Product $product    Product being saved (contains new values).
+	 * @param mixed      $data_store Passed by the hook; unused.
+	 */
+	public function snapshot_product_before_save( $product, $data_store = null ) {
+		if ( ! is_object( $product ) || ! method_exists( $product, 'get_id' ) ) {
+			return;
+		}
+		$id = (int) $product->get_id();
+		if ( $id <= 0 ) {
+			// New product — on_product_created handles creation events; no
+			// prior state to diff against.
+			return;
+		}
+
+		$snap = array();
+		foreach ( self::$tracked_product_fields as $short => $spec ) {
+			if ( 'post_field' === $spec['source'] ) {
+				$snap[ $short ] = (string) get_post_field( $spec['key'], $id, 'raw' );
+			} else {
+				$snap[ $short ] = (string) get_post_meta( $id, $spec['key'], true );
+			}
+		}
+		self::$pre_save_snapshots[ $id ] = $snap;
+	}
+
+	/**
 	 * Product updated.
+	 *
+	 * If we have a pre-save snapshot for this product ID, diffs the
+	 * tracked fields and emits a rich message like:
+	 *   Updated WC product "Red Widget" (price 19.99 → 14.99; stock 50 → 47)
+	 * The full changes dict also lands in event meta for REST API consumers.
+	 *
+	 * Without a snapshot (e.g., product saved through a non-WC code path),
+	 * falls back to the pre-2.3.8 behavior of "Updated WC product <name>".
 	 *
 	 * @param int $product_id Product ID.
 	 */
 	public function on_product_updated( $product_id ) {
 		$product = function_exists( 'wc_get_product' ) ? wc_get_product( $product_id ) : null;
 		$name    = $product ? $product->get_name() : (string) $product_id;
+		$id      = (int) $product_id;
+
+		// Build the diff against the pre-save snapshot if we have one.
+		$changes = array();
+		if ( isset( self::$pre_save_snapshots[ $id ] ) ) {
+			$snap = self::$pre_save_snapshots[ $id ];
+			unset( self::$pre_save_snapshots[ $id ] ); // Consume: prevents stale diff on a later save in same request.
+
+			foreach ( self::$tracked_product_fields as $short => $spec ) {
+				if ( 'post_field' === $spec['source'] ) {
+					$new = (string) get_post_field( $spec['key'], $id, 'raw' );
+				} else {
+					$new = (string) get_post_meta( $id, $spec['key'], true );
+				}
+				$old = isset( $snap[ $short ] ) ? (string) $snap[ $short ] : '';
+
+				if ( $old !== $new ) {
+					$changes[ $short ] = array(
+						'label' => $spec['label'],
+						'kind'  => $spec['kind'],
+						'old'   => $old,
+						'new'   => $new,
+					);
+				}
+			}
+		}
+
+		// Compose a message that folds in the first few field changes
+		// inline. The full changes dict lives in event meta regardless.
+		$message = sprintf(
+			/* translators: %s: product name */
+			__( 'Updated WooCommerce product "%s"', 'unstoppable-activity-tracker' ),
+			$name
+		);
+		if ( ! empty( $changes ) ) {
+			$message .= ' ' . $this->format_change_summary( $changes );
+		}
+
+		$meta = array( 'product_id' => $id );
+		if ( ! empty( $changes ) ) {
+			$meta['changes'] = $changes;
+		}
 
 		$this->logger->log(
 			UATR_Logger::EVENT_WC_PRODUCT_UPDATED,
 			'wc_product',
 			'updated',
-			sprintf(
-				/* translators: %s: product name */
-				__( 'Updated WooCommerce product "%s"', 'unstoppable-activity-tracker' ),
-				$name
-			),
+			$message,
 			array(
 				'post_title' => $name,
 				'post_type'  => 'product',
-				'meta'       => array( 'product_id' => (int) $product_id ),
+				'meta'       => $meta,
 			)
 		);
+	}
+
+	/**
+	 * Format a changes dict into a compact human-readable summary for the
+	 * log message. Up to 3 changes inline; more condenses to a count.
+	 *
+	 *   (price 19.99 → 14.99; stock 50 → 47)
+	 *   (4 fields changed: price, stock, SKU, status — see event details)
+	 *
+	 * @param array $changes Map returned by the diff loop in on_product_updated().
+	 * @return string Parenthesized, starts with "(" and ends with ")".
+	 */
+	private function format_change_summary( $changes ) {
+		$max_inline = 3;
+		if ( count( $changes ) > $max_inline ) {
+			$labels = array();
+			foreach ( $changes as $c ) {
+				$labels[] = $c['label'];
+			}
+			return sprintf(
+				/* translators: 1: count of changed fields, 2: comma-separated field labels */
+				__( '(%1$d fields changed: %2$s — see event details)', 'unstoppable-activity-tracker' ),
+				count( $changes ),
+				implode( ', ', $labels )
+			);
+		}
+
+		$parts = array();
+		foreach ( $changes as $c ) {
+			$old_disp = $this->display_change_value( $c['old'], $c['kind'] );
+			$new_disp = $this->display_change_value( $c['new'], $c['kind'] );
+			$parts[] = sprintf( '%s %s → %s', $c['label'], $old_disp, $new_disp );
+		}
+		return '(' . implode( '; ', $parts ) . ')';
+	}
+
+	/**
+	 * Render a raw field value for display in the change summary, based
+	 * on its kind (money / int / string).
+	 *
+	 * @param string $raw  Raw stored value.
+	 * @param string $kind 'money' | 'int' | 'string'.
+	 * @return string
+	 */
+	private function display_change_value( $raw, $kind ) {
+		if ( '' === $raw || null === $raw ) {
+			return '""';
+		}
+		if ( 'money' === $kind && is_numeric( $raw ) ) {
+			return number_format( (float) $raw, 2 );
+		}
+		if ( 'int' === $kind && is_numeric( $raw ) ) {
+			return (string) (int) $raw;
+		}
+		return '"' . (string) $raw . '"';
 	}
 
 	/**
