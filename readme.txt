@@ -13,6 +13,8 @@ Standalone activity log with Insights, downtime forensics, PHP debug log viewer,
 
 == Description ==
 
+https://www.youtube.com/watch?v=mdF349iBPQk
+
 Unstoppable Activity Tracker is a fully standalone activity tracker. It does **not** depend on any other plugin — it hooks WordPress directly and writes to its own database table.
 
 **New in 2.3.3 — Debug Log viewer:** the WordPress PHP debug log, right inside the admin, next to the Activity Log. The Activity Log records what users did; the Debug Log records what the code did. Pair them to correlate a plugin update against a fatal at the same timestamp and the cause is usually obvious. Includes severity filtering (fatal / warning / notice / deprecated / database), text search, log download, and a safe log-clear button. Tail-reads huge log files efficiently.
