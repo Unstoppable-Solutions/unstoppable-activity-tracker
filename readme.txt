@@ -4,7 +4,7 @@ Donate link: https://unstoppablesolutions.app/donate
 Tags: activity log, audit log, security, monitoring, rest api
 Requires at least: 6.0
 Tested up to: 7.2
-Stable tag: 2.3.11
+Stable tag: 2.3.12
 Requires PHP: 7.4
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -106,6 +106,10 @@ Yes. Set the retention setting to 0.
 4. The Debug Log viewer — tails WordPress's PHP debug log in the admin, with severity pills, text search, download, and safe clear.
 
 == Changelog ==
+
+= 2.3.12 =
+* **Option-change messages now include the before/after value inline.** When a watched setting changes (`siteurl`, `home`, `permalink_structure`, `admin_email`, etc.), the Activity Log message now reads `Changed setting "siteurl" (https://old.com → https://new.com)` instead of the previous generic `Changed setting "siteurl"`. The diff is folded inline when both values are scalar and each fits on a line (≤80 chars); longer values (serialised arrays, large structured options) fall back to the previous message, and the full before/after still lives in event meta. Same visual pattern as the WC product diff shipped in 2.3.11.
+* **Site-state snapshots now visible in the Activity Log viewer.** Downtime Forensics events (2.3.0) have been capturing a snapshot of active plugins, WP version, theme, and PHP version on every risky change — but the snapshot only lived in the raw meta JSON until now. A new "Details" expand under each event row surfaces the snapshot as a compact pill row (WP / PHP / Theme / N plugins) plus an expandable full plugin list. The same expand also formats WC product field changes (2.3.11) as a before/after table.
 
 = 2.3.11 =
 * **WooCommerce product change tracking — field-level diffs.** When a product is updated, the log now shows exactly what changed (price, sale price, stock quantity, stock status, SKU, name, status) with old and new values. Message format: `Updated product "Red Widget" (price 19.99 → 14.99; stock 50 → 47)`. When more than 3 fields change at once, the message lists the field names and the full before/after dict lands in event meta for REST API consumers. No additional database queries beyond reading the post's own meta before the save. Non-tracked field edits (description, long description, images, categories) fall back to the previous "Updated WC product <name>" behaviour — no regression.
@@ -215,6 +219,9 @@ Yes. Set the retention setting to 0.
 * Full uninstall cleanup (drops table, deletes options).
 
 == Upgrade Notice ==
+
+= 2.3.12 =
+Option-change messages now show the before/after value inline — "Changed setting \"siteurl\" (https://old → https://new)". And the Downtime Forensics site-state snapshot (WP/PHP/theme/plugins) now has a Details expand under every event row in the Activity Log viewer.
 
 = 2.3.11 =
 WC product updates now log exactly what changed — price, sale price, stock, SKU, name, status — with old → new values inline, and the full diff in event meta. No new DB queries. Plus a walk-through video on the plugin page. (Ships content intended for 2.3.8 / .9 / .10.)

@@ -937,15 +937,36 @@ class UATR_Events {
 			$meta['site_state'] = $this->capture_site_state();
 		}
 
+		// Compose the message. When both values are scalar and each fits
+		// on a line (≤80 chars), fold the diff inline so the Activity Log
+		// reads "Changed setting \"siteurl\" (https://old → https://new)"
+		// instead of just "Changed setting \"siteurl\"" with the detail
+		// buried in meta. Mirrors the 2.3.11 WC product diff pattern.
+		//
+		// Larger-than-80-char values (serialised arrays, long option
+		// strings like permalink structures with many placeholders) fall
+		// back to the generic message — the full before/after still lives
+		// in meta for REST consumers and for the admin expand row.
+		$message = sprintf(
+			/* translators: %s: option name */
+			__( 'Changed setting "%s"', 'unstoppable-activity-tracker' ),
+			$option
+		);
+		if (
+			is_scalar( $old_value ) && is_scalar( $new_value )
+			&& strlen( (string) $meta['old'] ) <= 80
+			&& strlen( (string) $meta['new'] ) <= 80
+		) {
+			$old_disp = '' === (string) $meta['old'] ? '""' : (string) $meta['old'];
+			$new_disp = '' === (string) $meta['new'] ? '""' : (string) $meta['new'];
+			$message .= sprintf( ' (%s → %s)', $old_disp, $new_disp );
+		}
+
 		$this->logger->log(
 			UATR_Logger::EVENT_OPTION_CHANGED,
 			'option',
 			'changed',
-			sprintf(
-				/* translators: %s: option name */
-				__( 'Changed setting "%s"', 'unstoppable-activity-tracker' ),
-				$option
-			),
+			$message,
 			array(
 				'severity' => $severity,
 				'meta'     => $meta,
