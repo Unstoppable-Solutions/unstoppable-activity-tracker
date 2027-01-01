@@ -4,7 +4,7 @@ Donate link: https://unstoppablesolutions.app/donate
 Tags: activity log, audit log, security, monitoring, rest api
 Requires at least: 6.0
 Tested up to: 7.2
-Stable tag: 2.3.9
+Stable tag: 2.3.10
 Requires PHP: 7.4
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -107,13 +107,16 @@ Yes. Set the retention setting to 0.
 
 == Changelog ==
 
-= 2.3.9 =
+= 2.3.10 =
 * **WooCommerce product change tracking — field-level diffs.** When a product is updated, the log now shows exactly what changed (price, sale price, stock quantity, stock status, SKU, name, status) with old and new values. Message format: `Updated product "Red Widget" (price 19.99 → 14.99; stock 50 → 47)`. When more than 3 fields change at once, the message lists the field names and the full before/after dict lands in event meta for REST API consumers. No additional database queries beyond reading the post's own meta before the save. Non-tracked field edits (description, long description, images, categories) fall back to the previous "Updated WC product <name>" behaviour — no regression.
 * **Promo video embedded on the plugin page.** Short walk-through of what the plugin does, what's free about it, and the Debug Log Guard feature from 2.3.7.
-* Note on the version jump: 2.3.8 was tagged on WP.org SVN but pointed at stale code (the WC tracking PR hadn't merged to main when the release was cut), so it never appeared in the updates channel. 2.3.9 ships the intended 2.3.8 content.
+* Note on the version jumps: 2.3.8 and 2.3.9 were both tagged on WP.org SVN but each pointed at stale code because the release tags were created before the feature PR merged to main. The WP.org Stable tag in both burned releases was still 2.3.7, so users stayed on 2.3.7 and neither update reached the channel. 2.3.10 is the clean release of the intended content.
 
 = 2.3.8 =
-* Never shipped. See the 2.3.9 note above.
+* Never shipped. See the 2.3.10 note above.
+
+= 2.3.9 =
+* Never shipped. See the 2.3.10 note above.
 
 = 2.3.7 =
 * **Security: Debug Log is no longer publicly readable.** Wordfence and other security scanners have been flagging WordPress sites where `wp-content/debug.log` can be fetched over HTTP by anyone who guesses the URL. Debug logs routinely contain SQL queries, filesystem paths, stack traces, and sometimes POST bodies — this is a real disclosure risk. On activation, UATR now writes a fenced block into `wp-content/.htaccess` that denies HTTP access to the resolved debug log file (works on Apache and LiteSpeed). The block is written using WordPress's own `insert_with_markers()` so it coexists with LiteSpeed Cache, Wordfence, WP core rewrites, and any other `# BEGIN … # END` block — none of those are touched.
@@ -210,8 +213,8 @@ Yes. Set the retention setting to 0.
 
 == Upgrade Notice ==
 
-= 2.3.9 =
-WC product updates now log exactly what changed — price, sale price, stock, SKU, name, status — with old → new values inline, and the full diff in event meta. No new DB queries. Plus a walk-through video on the plugin page. (Ships the content intended for 2.3.8.)
+= 2.3.10 =
+WC product updates now log exactly what changed — price, sale price, stock, SKU, name, status — with old → new values inline, and the full diff in event meta. No new DB queries. Plus a walk-through video on the plugin page. (Ships the content intended for 2.3.8 / 2.3.9.)
 
 = 2.3.7 =
 Security hardening: UATR writes a fenced wp-content/.htaccess block on activation to deny public HTTP access to the WordPress debug log, closing the Wordfence-flagged risk. Apache/LiteSpeed auto-protected; nginx shows a copy-paste snippet. No new DB queries, cron, or polling.
